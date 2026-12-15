@@ -140,8 +140,12 @@ export class ItunesPreviews {
 /** Apple's per-country, per-genre Top Songs feed (keyless legacy iTunes RSS), previews included. */
 export class AppleCharts {
   /** Deezer genre id → Apple genre id. Unmapped genres fall back to Deezer. */
+  // Removed in web 1.1: African (2), Asian (16) and Indian (81) all pointed at Apple's "World" chart (19), a grab-bag
+  // (Hawaiian, Irish, klezmer, Tchaikovsky) drawn three times as often and labelled "Asian Music". Soul & Funk (169)
+  // shared R&B's chart. These now use Deezer's own genre charts.
   static FromDeezer = { 132: 14, 116: 18, 152: 21, 113: 17, 165: 15, 85: 20, 106: 7, 466: 10, 144: 24, 129: 11, 98: 5, 173: 16,
-    464: 1153, 169: 15, 153: 2, 75: 1122, 95: 4, 197: 12, 84: 6, 2: 19, 16: 19, 81: 19 };
+    464: 1153, 153: 2, 75: 1122, 95: 4, 197: 12, 84: 6 };
+  static Retired = ['apple:2', 'apple:16', 'apple:81', 'apple:169'];
   constructor(http) { this.http = http; this.cache = new Map(); }
 
   async topSongs(country, deezerGenre, limit) {

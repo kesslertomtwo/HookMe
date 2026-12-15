@@ -217,7 +217,7 @@ async function loadSample(item) {
     api('/api/clip-offset', { method: 'POST', body: { key: item.key, offset } }).catch(() => {});
   }
   offset = Math.min(offset, Math.max(0, decoded.duration - settings.sampleSeconds));
-  if (item.needsAudio) postFingerprint(item.key, decoded);
+  if (item.needsAudio) fingerprintLater(item.key, decoded);
   return { ...item, buffer: decoded, offset, picker, features };
 }
 
@@ -259,6 +259,12 @@ if ($('#calBtn')) $('#calBtn').onclick = async () => { await api('/api/calibrati
 setInterval(() => { if (!$('#setup').hidden) renderCalibration(); }, 4000);
 
 // ---------- sound fingerprints (taste map) ----------
+// The fingerprint is heavy on a phone (FFT over 30 s). Run it after the samples are queued, one at a time, so the
+// first sample isn't waiting behind four analyses (web 1.0 trace: 8–10 s to first sample).
+let fpChain = Promise.resolve();
+function fingerprintLater(key, decoded) {
+  fpChain = fpChain.then(() => new Promise(r => setTimeout(r, 1500))).then(() => postFingerprint(key, decoded)).catch(() => {});
+}
 function postFingerprint(key, decoded) {
   const chans = [...Array(decoded.numberOfChannels)].map((_, i) => decoded.getChannelData(i));
   const vector = Array.from(describeClip(mixdown(chans), decoded.sampleRate));

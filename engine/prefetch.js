@@ -92,6 +92,27 @@ export class ClipCache {
 }
 
 export const OVERSTOCK = 2.5;
+/**
+ * Most of the ready clips one genre may hold: 35% (one lane) … 15% (all over the map). Variety rules at pick time can
+ * only spread out what is stocked; without this, one discovery pass of 5 genre charts filled the cache for good.
+ */
+export const genreShare = range => 0.35 - 0.2 * Math.min(1, Math.max(0, range));
+export const genreQuota = (target, range) => Math.max(4, Math.ceil(target * genreShare(range)));
+
+export function genreCounts(tracks) {
+  const c = new Map();
+  for (const t of tracks) for (const g of t.genres) c.set(g, (c.get(g) ?? 0) + 1);
+  return c;
+}
+/** Ready clips beyond the genre quota, newest first (the oldest stay: they may already be fingerprinted). */
+export function overQuota(ready, quota) {
+  const c = new Map(), out = [];
+  for (const t of ready) {
+    const over = t.genres.some(g => (c.get(g) ?? 0) >= quota);
+    if (over) out.push(t.key); else for (const g of t.genres) c.set(g, (c.get(g) ?? 0) + 1);
+  }
+  return out;
+}
 
 /** Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated/sunk. */
 export function wanted(t, models, s) {
@@ -165,14 +186,28 @@ export class Prefetcher {
 
   async #pass(minReady) {
     const { ids, models, s } = this.context();
-    this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s); }, this.protected());
+    const keep = this.protected();
+    this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s); }, keep);
+    const quota = genreQuota(this.target(), s.range);
+    for (const k of overQuota(this.readyTracks(), quota)) if (!keep.has(k)) this.cache.remove(k);
     const target = minReady ?? this.target();
     let ready = this.readyTracks().length;
     if (ready >= target) { this.status = `ready (${ready} clips)`; return; }
     const need = target - ready;
+    // Only songs whose genres still have room count as stock-able, so a one-sided pool triggers fresh discovery.
     const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s));
+    const stockable = list => {   // how many of these fit under the quota
+      const counts = genreCounts(this.readyTracks());
+      let n = 0;
+      for (const t of list) {
+        if (t.genres.some(g => (counts.get(g) ?? 0) >= quota)) continue;
+        for (const g of t.genres) counts.set(g, (counts.get(g) ?? 0) + 1);
+        n++;
+      }
+      return n;
+    };
     let pool = uncached();
-    for (let i = 0; i < 3 && pool.length < need * 2; i++) {
+    for (let i = 0; i < 3 && stockable(pool) < need * 2; i++) {
       this.status = 'discovering music';
       if (await this.discovery.expand(models, s) === 0 && i > 0) break;
       pool = uncached();
@@ -187,10 +222,14 @@ export class Prefetcher {
       .filter(x => { const k = artistKey(x.t), n = (perArtist.get(k) ?? 0) + 1; perArtist.set(k, n); return n <= 2; })
       .slice(0, want).map(x => x.t);
     let got = 0, next = 0;
+    const stocked = genreCounts(this.readyTracks());
     const worker = async () => {
       while (next < picks.length && got < need) {
         const t = picks[next++];
-        try { if (await this.cache.ensure(t, s.country)) got++; } catch { /* next one */ }
+        if (t.genres.some(g => (stocked.get(g) ?? 0) >= quota)) continue;
+        for (const g of t.genres) stocked.set(g, (stocked.get(g) ?? 0) + 1);   // reserve before the download
+        try { if (await this.cache.ensure(t, s.country)) got++; else for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }
+        catch { for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }
         this.status = `caching clips (${this.readyTracks().length} ready)`;
       }
     };

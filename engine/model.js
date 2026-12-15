@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '1.0-web';
+export const VERSION = '1.1-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -100,7 +100,10 @@ export function delta(kind, v, w) {
   if (v === 'Hooked') { const [s, f] = delta(kind, 'Love', w); return [s * 1.5, f * 1.5]; }
   if (v === 'Love') return kind === 'g' ? [1.5 * w, 0] : kind === 'a' ? [2 * w, 0] : [w, 0];
   if (v === 'Keep') return kind === 'g' || kind === 'a' ? [w, 0] : [0.5 * w, 0];
-  if (v === 'NotThis') return kind === 'g' ? [0.3 * w, 0] : kind === 'l' ? [0, 0.5 * w] : kind === 'a' ? [0, w] : [0, 0.3 * w];
+  // "Not this one" used to add 0.3 *success* to the genre ("song bad, genre fine"). A user who never presses
+  // "not this genre" then made every rejected genre look loved (web 1.0 trace: 28 rejections → reggae "89% fit").
+  // Now each one is a tenth of a genre kill: one miss says little, a dozen sink the genre.
+  if (v === 'NotThis') return kind === 'g' ? [0, 0.25 * w] : kind === 'l' ? [0, 0.5 * w] : kind === 'a' ? [0, w] : [0, 0.3 * w];
   if (v === 'KillGenre') return kind === 'l' ? [0, w] : kind === 'g' ? [0, 2.5 * w] : kind === 'a' ? [0, w] : [0, 0];
   return [0, 0];
 }
@@ -205,6 +208,18 @@ export class PreferenceModel {
   }
   /** Genre clearly sunk (cache evicts it): mean < .25 with evidence >= 3. */
   sunk(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a + b - 2 >= 3 && a / (a + b) < 0.25; }
+
+  /** Recomputes the beliefs from the stored votes (after a change to the vote deltas). Keeps hook tuning. */
+  static rebuild(old, profileId, runs, tracks, sampleMs) {
+    const m = new PreferenceModel({ hook: old.hook, artistNames: old.artistNames, artistIds: old.artistIds });
+    for (const k of ['seen', 'rejected', 'loved', 'kept', 'hookedTracks']) m[k] = new Set(old[k]);
+    for (const r of runs) {
+      if (!r.profileIds.includes(profileId)) continue;
+      m.decay();
+      for (const v of r.votes) { const t = tracks.get(v.trackKey); if (v.profileId === profileId && t) m.applyVote(t, v.vote, v.reactionMs, sampleMs, r.mood); }
+    }
+    return m;
+  }
 }
 
 /** Taste similarity of two listeners in [0,1]: cosine of genre/artist/language leanings over shared features. */

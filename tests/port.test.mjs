@@ -134,7 +134,7 @@ test('norm strips credits and punctuation', () => {
 test('preference: vote deltas, hooked = love × 1.5, skip changes nothing', () => {
   assert.deepEqual(delta('g', 'Love', 1), [1.5, 0]);
   assert.deepEqual(delta('a', 'Hooked', 1), [3, 0]);
-  assert.deepEqual(delta('g', 'NotThis', 1), [0.3, 0]);
+  assert.deepEqual(delta("g", "NotThis", 1), [0, 0.25]);
   assert.deepEqual(delta('g', 'KillGenre', 1), [0, 2.5]);
   const m = new PreferenceModel(), t = T('k1', [7], '9', { title: 'Shape of You' });
   m.applyVote(t, 'Skip', 1000, 4000, Mood.Any);
@@ -362,4 +362,70 @@ test('discovery: an Apple copy of a known Deezer song is not added again', async
   assert.equal(d.merge([T('dz:1', [132], '9', { artist: 'Muse', title: 'Uprising' })], []), 1);
   assert.equal(d.merge([T('it:5', [152], 'am:2', { artist: 'Muse', title: 'Uprising (Live)' })], []), 0);
   assert.deepEqual(store.tracks.get('dz:1').genres, [132, 152]);
+});
+
+// ---------- web 1.1: fixes from the first phone trace ----------
+test('a dozen "not this one" votes sink a genre instead of making it look loved', () => {
+  const m = new PreferenceModel();
+  for (let i = 0; i < 12; i++) m.applyVote(T('r' + i, [144], 'reg' + i), 'NotThis', 3000, 4000, Mood.Any);
+  assert.ok(m.genreMean(144) < 0.25, `mean ${m.genreMean(144)}`);
+  assert.ok(m.sunk(144));
+  const one = new PreferenceModel();
+  one.applyVote(T('x', [144], 'z'), 'NotThis', 3000, 4000, Mood.Any);
+  assert.ok(!one.sunk(144), 'one miss alone does not sink it');
+});
+
+test('African, Asian and Indian no longer map to the Apple World chart', async () => {
+  const http = fakeHttp(u => u.host === 'itunes.apple.com' ? APPLE_FEED : DEEZER_CHART);
+  for (const g of [2, 16, 81, 169]) assert.deepEqual((await regional(http).genreChart(g, 50, 'US')).map(t => t.key), ['dz:5']);
+  assert.ok(!http.requests.some(r => r.includes('itunes')));
+});
+
+test('repair: models are rebuilt from votes, World-chart leftovers removed, once', async () => {
+  const { repair } = await import('../engine/api.js');
+  const backend = memoryBackend();
+  const store = await AppStore.open(backend);
+  store.profiles[0].settings = defaultSettings();
+  const reg = Array.from({ length: 12 }, (_, i) => T('it:r' + i, [144], 'r' + i));
+  for (const t of reg) store.tracks.set(t.key, t);
+  const world = { ...T('it:w1', [16], 'w'), source: 'apple:16' }, judgedWorld = { ...T('it:w2', [16], 'w2'), source: 'apple:16' };
+  for (const t of [world, judgedWorld]) store.tracks.set(t.key, t);
+  await backend.putClip('it:w1', new Uint8Array(4), 'audio/mp4');
+  store.clips.set('it:w1', { trackKey: 'it:w1', bytes: 4, lastUsed: new Date().toISOString() });
+  // Old model: the old delta made the genre look loved.
+  const old = store.model('me');
+  for (const t of reg) { old.seen.add(t.key); const st = old.get('*', 'g:144', true); st[0] += 0.3; }
+  store.runs.push({ id: 'r1', profileIds: ['me'], mood: 'Any', votes: [...reg, judgedWorld].map(t => ({ trackKey: t.key, profileId: 'me', vote: 'NotThis', reactionMs: 3000 })), playlist: [] });
+  assert.ok(old.genreMean(144) > 0.8);
+  repair(store);
+  assert.ok(store.model('me').sunk(144), 'rebuilt with the new delta');
+  assert.equal(store.model('me').seen.size, 13, 'the judged World track is seen too');
+  assert.ok(!store.tracks.has('it:w1') && store.tracks.has('it:w2'), 'unjudged World track gone, judged kept');
+  assert.equal(store.clips.has('it:w1'), false);
+  const before = store.model('me');
+  repair(store);
+  assert.equal(store.model('me'), before, 'runs once');
+});
+
+test('stocking: no genre takes more than its share of the ready clips, and a lopsided pool triggers new discovery', async () => {
+  const { Prefetcher, ClipCache, genreQuota } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const store = await AppStore.open(memoryBackend());
+  store.profiles[0].settings = defaultSettings();
+  const genres = [1, 2, 3, 4, 5, 6, 7, 8].map(id => ({ id, name: 'g' + id }));
+  // Genre 1 has a huge chart; the others have 20 songs each.
+  const cat = {
+    genres: async () => genres,
+    genreChart: async g => Array.from({ length: g === 1 ? 300 : 20 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })),
+    relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
+  };
+  const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
+  const pf = new Prefetcher(store, new Discovery(cat, store, null, () => 0), new ClipCache(store, http, cat, null), null);
+  // Seed the pool with genre 1 only, as a first pass that drew it would.
+  for (const t of await cat.genreChart(1)) store.tracks.set(t.key, t);
+  await pf.runPass(null);
+  const ready = pf.readyTracks(), quota = genreQuota(pf.target(), 0.5);
+  const counts = new Map(); for (const t of ready) counts.set(t.genres[0], (counts.get(t.genres[0]) ?? 0) + 1);
+  assert.ok(counts.get(1) <= quota, `genre 1 has ${counts.get(1)} > ${quota}`);
+  assert.ok(counts.size >= 3, `only ${counts.size} genres stocked`);
 });

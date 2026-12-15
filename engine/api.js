@@ -1,7 +1,7 @@
 // In-browser stand-in for the C# server (Program.cs): the same /api routes, answered by the engine, so the UI
 // moves over almost unchanged. createEngine() wires store, catalog, discovery, cache, prefetcher and sessions.
 import { KNOWN } from './lang.js';
-import { VERSION, defaultSettings, cleanSettings, pairKey, HOOK_NAMES, HookTuning, VOTES, MOODS, clamp } from './model.js';
+import { VERSION, defaultSettings, cleanSettings, pairKey, HOOK_NAMES, HookTuning, VOTES, MOODS, clamp, PreferenceModel } from './model.js';
 import { AppStore } from './store.js';
 import { DeezerCatalog, AppleCharts, RegionalCatalog, ItunesPreviews } from './catalog.js';
 import { Discovery, ContextSignals } from './discovery.js';
@@ -13,10 +13,40 @@ import { DemoCatalog, withDemoAudio } from './demo.js';
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
 
+/**
+ * One-time repairs, recorded in store.fixes:
+ *  - "notthis-v2": rebuild every preference model from the stored votes with the new "Not this one" delta.
+ *  - "world-chart": drop unjudged tracks (and clips) from the retired Apple "World" chart mapping.
+ */
+export function repair(store) {
+  const done = new Set(store.fixes ?? []);
+  let changed = false;
+  if (!done.has('notthis-v2')) {
+    for (const p of store.profiles)
+      store.models.set(p.id, PreferenceModel.rebuild(store.model(p.id), p.id, store.runs, store.tracks, p.settings.sampleSeconds * 1000));
+    done.add('notthis-v2'); changed = true;
+  }
+  if (!done.has('world-chart')) {
+    const judged = new Set(store.runs.flatMap(r => [...r.votes.map(v => v.trackKey), ...r.playlist.map(i => i.track.key)]));
+    let n = 0;
+    for (const [k, t] of [...store.tracks]) {
+      if (!AppleCharts.Retired.includes(t.source) || judged.has(k)) continue;
+      store.tracks.delete(k);
+      if (store.clips.delete(k)) store.backend.delClip(k).catch(() => {});
+      n++;
+    }
+    store.log('repair', { fix: 'world-chart', removed: n });
+    done.add('world-chart'); changed = true;
+  }
+  store.fixes = [...done];
+  if (changed) store.saveSoon(100);
+}
+
 export async function createEngine({ backend, http, demo = false, autostart = true }) {
   const store = await AppStore.open(backend);
   await store.loadModels();
   for (const p of store.profiles) { p.settings = cleanSettings(p.settings ?? defaultSettings(), KNOWN.map(l => l.code)); p.avgDecisionMs ??= 1500; p.runs ??= 0; }
+  repair(store);
   const transport = demo ? withDemoAudio(http) : http;
   const catalog = demo ? new DemoCatalog() : new RegionalCatalog(new DeezerCatalog(transport), new AppleCharts(transport));
   const signals = new ContextSignals(store, catalog);
