@@ -36,9 +36,9 @@ The web app at https://kesslertomtwo.github.io/hookme/ runs the whole engine in 
 - Rounding: C# `Math.Round` is banker's rounding, JS `Math.round` rounds half up. This only touches displayed percentages.
 
 ### First phone run checklist (web)
-- [ ] Pages URL loads; status line goes "discovering music" → "ready (N clips)". If it shows "last error: Deezer unreachable", JSONP is blocked: send the line.
-- [ ] A full solo run finishes; the playlist has songs; the Amazon CSV downloads.
-- [ ] Reload: History still lists the run (IndexedDB kept).
+- [x] Pages URL loads; status line goes "discovering music" → "ready (N clips)". If it shows "last error: Deezer unreachable", JSONP is blocked: send the line.
+- [x] A full solo run finishes; the playlist has songs; the Amazon CSV downloads. (2026-12-15: 30 songs, 26/30 with ISRC; mostly reggae/dancehall, salsa, 2000s hip-hop, Mary Hopkin ×3, Bob Marley ×3)
+- [x] Reload: History still lists the run (IndexedDB kept).
 - [ ] History → Export diagnostics → send the `.jsonl` (lab: `--diag file.jsonl`).
 
 ## Status (2026-12-15, v0.9: diagnostics)
@@ -341,7 +341,7 @@ Updated 2026-12-15 (stage 1 code complete, web 1.0). **The GitHub repo kesslerto
 - [x] engine/playlist.js (incl. Amazon CSV)
 - [x] engine/api.js
 - [x] app/ wired to the engine. Manifest + service worker stay in stage 4.
-- [ ] **Stage 1 done-criterion still open:** a full solo run on the user's phone from the Pages URL with live Deezer/Apple (checklist under "web 1.0").
+- [x] **Stage 1 done (2026-12-15, user confirmed on phone):** a full solo run on the user's phone from the Pages URL with live Deezer/Apple (checklist under "web 1.0").
 - Next: stage 2:
   1. YouTube through GIS (user creates a Web OAuth client)
   2. Diagnostics zip/report in the browser
