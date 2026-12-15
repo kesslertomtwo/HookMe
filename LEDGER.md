@@ -54,7 +54,7 @@ Fix, all in `Acquisition.Pick`, with `Context` now carrying RecentGenres, Range 
 - **Genre cap:** a genre may take at most `GenreCap(range)` = 4 (one lane) … 2 (all over the map) of any 8 consecutive samples. The cap is hard unless every candidate is capped.
 - **Soft repeat penalty:** (0.05 + 0.1·range) per recent same-genre sample.
 - **Explore mix:** in Focus/Explore, a pick uses Probe scoring with chance `ExploreChance` = (0.55 − 0.6·progress)/(1 + history/40), clamped 0.08–0.55, × (0.6 + 0.8·adventure). The fun guard is never diluted. The mix is high early in the first run and fades with history.
-- Weakening the genre kernel (WGenre 0.35 → 0.15/0.25) was tried and rejected: it fixed radio but broke the no-sound fallback (62 → 43 % in session 3). WGenre stays 0.35.
+- Genre kernel: WGenre 0.35 → **0.25** (shipped; all v0.8 numbers below are at 0.25). 0.15 was rejected: it broke the no-sound fallback (62 → 43 % in session 3).
 
 Simulator (16 users). New metric **radio** = top genre's share of the first 16 samples; random play ≈ 27 %.
 | | radio s1 | solo bangers s1/s2/s3 | converge s1/s2/s3 |
@@ -285,16 +285,32 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated for v0.7. This file plus the repo is the full handoff.
+Updated 2026-12-15 (web-app port started). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file.
 | Input | Status |
 |---|---|
-| HookMe repo (this folder): src, tests (C#, JS, simulator, ui smoke scripts), README, YOUTUBE_SETUP, LEDGER | **needed** |
-| User's product direction from chat: personal first, product later; Hook + Converge halves; "bangers in 3–5 min"; dating/duo angle; region US + language; Hooked = super-like shared with similar users; crowd signals; out-of-sample validation | **needed** (captured in the Status sections) |
-| API research 2026-12-15 (Spotify lockdown, Deezer endpoints incl. artist playlists/search, Apple RSS, Bandsintown, Last.fm, ListenBrainz auth change, YouTube quota) | reference only (summarised in External facts and Status) |
-| Trademark checks (VibeCheck/VybCheck/UVibeMe/HookMe) | reference only |
-| Prior name GutCheck (data folder auto-migrates) | reference only |
-| Earlier GutCheck zips v0.1–v0.3 | not needed (superseded) |
+| Repo root: PLAN.md (architecture, stages, user actions), LEDGER.md (this), engine/ (browser port), tests/ (node tests + fixtures), probe/ | **needed** |
+| lab/: C# reference app, simulator (`--sim`), tuning (`--tune`), diagnostics report (`--diag`), golden-vector writer (`--fixtures ../tests/fixtures/taste.json`) | **needed** (source of truth for algorithm behaviour) |
+| lab/src/HookMe/wwwroot (app.js, window.js, index.html, app.css): the UI to reuse in the web app | **needed** |
+| Phone check results (Android Firefox: Deezer JSONP ok, direct blocked; Apple direct ok; previews decode) | **needed** (recorded under Phone-only plan) |
+| User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people converging remotely | **needed** (Current direction + PLAN.md) |
+| User's product direction from chat: personal first, product later; Hook + Converge halves; "bangers in 3–5 min"; duo/dating angle; region US + language; Hooked = super-like shared with similar users; crowd signals; out-of-sample validation; "mix it up on the first run" | **needed** (Status sections) |
+| Cloudflare free-tier facts (SQLite Durable Objects on Free plan, 100k requests/day, 10 ms CPU, WebSocket msgs billed 20:1) | reference only |
+| API research (Spotify lockdown, Deezer endpoints, Apple RSS, Last.fm, ListenBrainz auth, YouTube quota) | reference only |
+| Trademark checks (VibeCheck/VybCheck/UVibeMe/HookMe); old name GutCheck | reference only |
+| HookMe.zip deliveries v0.1–v0.9 (same code as lab/) | not needed |
 | Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
+
+### Web port progress (stage 1)
+- [x] engine/taste.js: TasteGP, kernel-mix selection, fantasize, pLike/reward/noise, acquisition (phases, variety rules, trace), N-person joint, overlap, prior. Matches C# golden vectors exactly (`node --test tests/*.test.mjs`).
+- [ ] engine/catalog.js: Deezer via JSONP (chart, genre, related, artist top, search, playlists, track/ISRC), Apple RSS + iTunes search via fetch, region + language
+- [ ] engine/store.js: IndexedDB (profiles, settings, models, tracks, clip blobs, runs, logs) + import from PC (new PC export endpoint)
+- [ ] engine/preference.js + discovery + prefetch (port Preference.cs, Discovery.cs, Prefetcher.cs minus HTTP server bits)
+- [ ] engine/playlist.js (PlaylistRanker, sequence, why-text, playoff pairs, Amazon CSV)
+- [ ] engine/api.js: in-browser implementation of the /api routes app.js calls, so the UI moves over almost unchanged
+- [ ] app/: copy wwwroot UI, remove Wi-Fi/LAN bits, point api() at engine/api.js, manifest + service worker
+- Then stage 2 (YouTube GIS, diagnostics zip in browser), stage 3 (relay + groups; lab simulator for N = 3–5 first).
+Note: `node --test tests/` (a directory) fails on this Node version; pass the files.
+Note: lab/Directory.Build.props disables SourceLink git queries; the build failed inside this repo without it.
 
 ### Previous handoff table (v0.1)
 | Input | Status |

@@ -1,0 +1,7 @@
+<Project>
+  <!-- Building inside the git repo: don't let SourceLink read git metadata (fails on some repo formats; not needed). -->
+  <PropertyGroup>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+</Project>

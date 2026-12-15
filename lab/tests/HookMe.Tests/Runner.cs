@@ -73,6 +73,7 @@ static class Program
     static async Task<int> Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "--tune") { Tune.Run(); return 0; }
+        if (args.Length > 1 && args[0] == "--fixtures") { Fixtures.Write(args[1]); return 0; }
         if (args.Length > 1 && args[0] == "--diag") { Console.Write(DiagReport.Build(DiagInput(args[1]))); return 0; }
         if (args.Length > 0 && args[0] == "--sim")
         {
