@@ -82,30 +82,53 @@ function genreWhy(t, models, names) {
 export class PlaylistBuilder {
   constructor(catalog, store) { this.cat = catalog; this.store = store; }
 
-  async build(run, models, s, names, taste, itemOf) {
-    const duo = models.length > 1, st = this.store;
-    const by = new Map();
+  /** How long finish() still waits for the artist expansion before building from what has arrived. */
+  static GatherWaitMs = 4000;
+
+  /**
+   * Network part of the playlist: other songs by the artists that landed, then their neighbours. Started when
+   * sampling ends (playoff), so it runs while the listener is busy; the map fills as answers arrive.
+   * Returns { expansion: Map(key → {t, why}), done: Promise, seeds: [artist names] }.
+   */
+  gather(run, models, s) {
+    const expansion = new Map(), add = (t, why) => { if (!expansion.has(t.key)) expansion.set(t.key, { t, why }); };
+    const seedSeen = new Set(), seeds = [];
+    for (const l of this.liked(run, models)) { const k = artistKey(l.track); if (!seedSeen.has(k)) { seedSeen.add(k); seeds.push(l.track); } }
+    const one = async seed => {
+      try {
+        for (const t of await this.cat.artistTop(seed.artistId, seed.artist, 4, seed.genres, seed.artist)) add(t, `More from ${seed.artist}, which you liked`);
+        const related = byPopularityFit(await this.cat.relatedArtists(seed.artistId, seed.artist), s).slice(0, 3);
+        await Promise.all(related.map(async rel => {
+          for (const t of await this.cat.artistTop(rel.id, rel.name, 2, seed.genres, seed.artist)) add(t, `Sounds like ${seed.artist}`);
+        }));
+      } catch { /* the pool still fills the playlist */ }
+    };
+    const top = seeds.slice(0, 6);
+    return { expansion, seeds: top.map(t => t.artist), done: Promise.all(top.map(one)) };
+  }
+
+  /** Tracks everyone liked in this session: hooks, then loves, before keeps. */
+  liked(run, models) {
+    const duo = models.length > 1, by = new Map();
     for (const v of run.votes) { if (!by.has(v.trackKey)) by.set(v.trackKey, []); by.get(v.trackKey).push(v); }
-    // 1. Tracks everyone liked in this session go first, hooks, then loves, before keeps.
-    const liked = [...by].filter(([, g]) => g.every(v => isPositive(v.vote)) && new Set(g.map(v => v.profileId)).size === models.length)
-      .map(([k, g]) => ({ track: st.tracks.get(k), love: g.filter(v => v.vote === 'Love' || v.vote === 'Hooked').length, hooked: g.filter(v => v.vote === 'Hooked').length }))
+    return [...by].filter(([, g]) => g.every(v => isPositive(v.vote)) && new Set(g.map(v => v.profileId)).size === models.length)
+      .map(([k, g]) => ({ track: this.store.tracks.get(k), love: g.filter(v => v.vote === 'Love' || v.vote === 'Hooked').length, hooked: g.filter(v => v.vote === 'Hooked').length }))
       .filter(x => x.track)
       .sort((a, b) => b.hooked - a.hooked || b.love - a.love)
       .map(x => ({ track: x.track, score: 1, why: x.hooked > 0 ? hookWhy(x.hooked, models.length, duo) : likeWhy(x.love, models.length, duo) }));
+  }
 
-    // 2. Expand from the artists that landed: their other songs, then their neighbours.
-    const expansion = new Map();
+  async build(run, models, s, names, taste, itemOf, gathering = null) {
+    const duo = models.length > 1, st = this.store;
+    gathering ??= this.gather(run, models, s);
+    let timer;
+    await Promise.race([gathering.done, new Promise(r => { timer = setTimeout(r, PlaylistBuilder.GatherWaitMs); })]);
+    clearTimeout(timer);
+    const liked = this.liked(run, models);
+    // Snapshot: answers that arrive after the deadline must not change the list while it is being ranked.
+    const expansion = new Map(gathering.expansion);
     const add = (t, why) => { if (!expansion.has(t.key)) expansion.set(t.key, { t, why }); };
-    const seedSeen = new Set(), seeds = [];
-    for (const l of liked) { const k = artistKey(l.track); if (!seedSeen.has(k)) { seedSeen.add(k); seeds.push(l.track); } }
-    for (const seed of seeds.slice(0, 6)) {
-      try {
-        for (const t of await this.cat.artistTop(seed.artistId, seed.artist, 4, seed.genres, seed.artist)) add(t, `More from ${seed.artist}, which you liked`);
-        for (const rel of byPopularityFit(await this.cat.relatedArtists(seed.artistId, seed.artist), s).slice(0, 3))
-          for (const t of await this.cat.artistTop(rel.id, rel.name, 2, seed.genres, seed.artist)) add(t, `Sounds like ${seed.artist}`);
-      } catch { /* the pool still fills the playlist */ }
-    }
-    // 3. The unsampled pool fills any gap.
+    // The unsampled pool fills any gap.
     const likedKeys = new Set(liked.map(l => l.track.key));
     for (const t of st.tracks.values())
       if (!likedKeys.has(t.key) && !t.source.startsWith('calib:') && !models.some(m => m.seen.has(t.key))) add(t, '');

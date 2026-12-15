@@ -174,9 +174,14 @@ export class SessionService {
     return r;
   }
 
+  /** Artists the playlist is being built around (for the "Building your playlist" screen). */
+  building(id) { const s = this.get(id); return { seeds: s.gathering?.seeds ?? [] }; }
+
   playoff(id) {
     const s = this.get(id), seen = new Set(), liked = [];
     for (const v of s.run.votes) if (isPositive(v.vote) && !seen.has(v.trackKey)) { seen.add(v.trackKey); const t = this.store.tracks.get(v.trackKey); if (t) liked.push(t); }
+    // Sampling is over: start fetching the playlist's extra songs now, while the listener does the playoff.
+    s.gathering ??= this.builder.gather(s.run, this.models(s), this.settings(s));
     const pairs = PlaylistBuilder.playoffPairs(liked, this.models(s), s.mood, this.settings(s));
     s.pairs = pairs.map(([a, b]) => [a.key, b.key]);
     return pairs;
@@ -191,7 +196,7 @@ export class SessionService {
 
   async finish(id, names) {
     const s = this.get(id), st = this.store;
-    s.run.playlist = await this.builder.build(s.run, this.models(s), this.settings(s), names, this.tasteModels(s), this.taste.itemOf);
+    s.run.playlist = await this.builder.build(s.run, this.models(s), this.settings(s), names, this.tasteModels(s), this.taste.itemOf, s.gathering);
     s.run.finishedAt = new Date().toISOString();
     const m = this.match(s);
     if (m) (st.pairs[pairKey(s.profileIds[0], s.profileIds[1])] ??= []).push({ runId: s.run.id, at: new Date().toISOString(), compatibility: m.compatibility, bothLiked: m.bothLiked, samples: m.samples });

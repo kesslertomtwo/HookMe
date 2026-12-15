@@ -583,12 +583,20 @@ async function finish() {
   clearInterval(hostPoll);
   const pairs = await api(`/api/session/${session.id}/playoff`, { method: 'POST' }).catch(() => []);
   if (pairs.length) await runPlayoff(pairs);
-  $('#playHint').textContent = 'Building your playlist…';
+  // The extra songs were being fetched during the playoff. If they still aren't in after a moment, say what's
+  // happening instead of leaving the last screen hanging.
+  const building = setTimeout(async () => {
+    show('building');
+    const b = await api(`/api/session/${session.id}/building`).catch(() => null), n = b?.seeds?.length ?? 0;
+    $('#buildStatus').textContent = n === 0 ? 'Picking the best of what you heard…'
+      : `Finding more like ${n === 1 ? b.seeds[0] : n === 2 ? b.seeds.join(' and ') : `${b.seeds[0]}, ${b.seeds[1]} and ${n - 2} more`}…`;
+  }, 250);
   try {
     const run = await api(`/api/session/${session.id}/finish`, { method: 'POST' });
+    clearTimeout(building);
     renderResult(run);
     show('result');
-  } catch (e) { alertBox(e.message); show('setup'); }
+  } catch (e) { clearTimeout(building); alertBox(e.message); show('setup'); }
   refreshState();
 }
 

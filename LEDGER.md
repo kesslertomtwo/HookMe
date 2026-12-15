@@ -11,6 +11,19 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.2: no hang before the playlist)
+User: "a little pause after the final playoff spoils the magic". Trace (PC Firefox): last playoff answer 23:45:39, playlist 23:46:08. The wait was the playlist's artist expansion: up to 6 liked artists × (top songs + related + 3 × related top songs) Deezer JSONP calls, one after another, started only at finish.
+- `PlaylistBuilder.gather()` = the network part. It starts at `/playoff`, i.e. as soon as sampling ends, and runs while the listener does the playoff. Seeds run in parallel, related artists in parallel; the Deezer throttle still spaces the requests.
+- `build()` waits at most `GatherWaitMs` = 4 s more, then builds from what has arrived (snapshot); the unsampled pool fills any gap.
+- UI: if finish takes > 250 ms, a "Building your playlist" screen (pulsing circle, "Finding more like X, Y and N more…" from `GET /api/session/{id}/building`) replaces the frozen playoff screen.
+- Test: with 300 ms per catalog call, finish after the playoff makes 0 network calls and returns in < 1.5 s; a catalog that never answers still gives a 30-song playlist within the cap.
+- First sample in this trace: 0.44 s (PC). Still to confirm on the phone.
+- **Seen in this trace, not yet fixed:**
+  1. 44 of 52 samples ran in Guard mode (≤ 1 like in the last 4), and the hit rate was 8 of 52 likes.
+  2. The pool held about 7 genres; with genre cap 3 of 8 (Range .65), the cap kept forcing Cumbia (8 rejections) and Reggae back in, because there was too little else to rotate through.
+
+  Next: when the pool has too few genres for the cap, discovery should fetch more genres rather than let the cap pick from disliked ones.
+
 ## Status (2026-12-15, web 1.1: fixes from the first phone trace)
 User: "lots of reggae regardless of my choices, lots of Asian music". Trace of 2 runs (no loved/hated genres set, range .5): 28 of 32 votes were NotThis; never KillGenre.
 Every sample came from 5 genres: Apple World (labelled "Asian Music"), Reggae, Salsa, Traditional Mexicano, Rap. The playlist then said "Reggae is landing with you (89% fit)".

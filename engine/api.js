@@ -135,6 +135,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       const nm = await genreNames();
       return sessions.playoff(id).map(([a, b]) => ({ a: sessions.toDto(a, nm), b: sessions.toDto(b, nm) }));
     }],
+    ['GET', /^\/api\/session\/([^/]+)\/building$/, (_, [id]) => sessions.building(id)],
     ['POST', /^\/api\/session\/([^/]+)\/duel$/, (b, [id]) => { sessions.duel(id, b.winner, b.loser); return null; }],
     ['POST', /^\/api\/session\/([^/]+)\/finish$/, async (_, [id]) => runView(await sessions.finish(id, await genreNames()))],
     ['GET', /^\/api\/runs$/, () => [...store.runs].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).slice(0, 50)

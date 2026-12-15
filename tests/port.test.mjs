@@ -438,3 +438,42 @@ test('stocking: no genre takes more than its share of the ready clips, and a lop
   assert.ok(counts.get(1) <= quota, `genre 1 has ${counts.get(1)} > ${quota}`);
   assert.ok(counts.size >= 3, `only ${counts.size} genres stocked`);
 });
+
+// ---------- web 1.2: no hang between the playoff and the playlist ----------
+test('playlist extras are fetched during the playoff; finish never waits more than the cap', async () => {
+  const { PlaylistBuilder } = await import('../engine/playlist.js');
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (let n = 0; n < s.planned;) {
+    const items = await e.api(`/api/session/${s.id}/next?count=4`);
+    if (!items.length) break;
+    for (const it of items) { await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: n % 2 ? 'Love' : 'NotThis', reactionMs: 800 } }); n++; }
+  }
+  // Every catalog call now takes 300 ms, like JSONP from a phone.
+  let calls = 0;
+  const slow = fn => async (...a) => { calls++; await new Promise(r => setTimeout(r, 300)); return fn(...a); };
+  e.catalog.artistTop = slow(e.catalog.artistTop.bind(e.catalog));
+  e.catalog.relatedArtists = slow(e.catalog.relatedArtists.bind(e.catalog));
+  await e.api(`/api/session/${s.id}/playoff`, { method: 'POST' });
+  assert.ok((await e.api(`/api/session/${s.id}/building`)).seeds.length > 0);
+  await e.sessions.get(s.id).gathering.done;            // the listener spends this time in the playoff
+  const before = calls, t0 = Date.now();
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.equal(calls, before, 'no network calls after the playoff');
+  assert.ok(Date.now() - t0 < 1500, `finish took ${Date.now() - t0} ms`);
+  assert.ok(run.playlist.some(p => p.why.startsWith('More from')), 'expansion was used');
+
+  // A catalog that never answers can't hold the playlist hostage.
+  const s2 = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s2.id}/next?count=4`))
+    await e.api(`/api/session/${s2.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 800 } });
+  e.catalog.artistTop = () => new Promise(() => {});
+  PlaylistBuilder.GatherWaitMs = 300;
+  try {
+    const t1 = Date.now();
+    const r2 = await e.api(`/api/session/${s2.id}/finish`, { method: 'POST' });
+    assert.ok(Date.now() - t1 < 1500, `hung catalog: finish took ${Date.now() - t1} ms`);
+    assert.equal(r2.playlist.length, 30, 'the pool still fills the playlist');
+  } finally { PlaylistBuilder.GatherWaitMs = 4000; }
+});

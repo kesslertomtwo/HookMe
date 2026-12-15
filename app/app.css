@@ -56,7 +56,7 @@ input.code{font-size:28px;letter-spacing:10px;text-align:center;width:100%}
 .chip[data-s=hate]{background:transparent;color:var(--bad);text-decoration:line-through}
 
 .stage{max-width:720px;margin:4vh auto 0;text-align:center}
-#play,#playoff{touch-action:none;user-select:none;-webkit-user-select:none;min-height:70vh}
+#play,#playoff,#building{touch-action:none;user-select:none;-webkit-user-select:none;min-height:70vh}
 @media(max-width:600px){
   .top{padding:10px 16px;gap:8px}.top h1{font-size:20px}#cacheLine{margin:0;width:100%;font-size:12px}
   main{padding:16px 14px 40px}
