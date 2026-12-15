@@ -1,0 +1,143 @@
+// In-browser stand-in for the C# server (Program.cs): the same /api routes, answered by the engine, so the UI
+// moves over almost unchanged. createEngine() wires store, catalog, discovery, cache, prefetcher and sessions.
+import { KNOWN } from './lang.js';
+import { VERSION, defaultSettings, cleanSettings, pairKey, HOOK_NAMES, HookTuning, VOTES, MOODS, clamp } from './model.js';
+import { AppStore } from './store.js';
+import { DeezerCatalog, AppleCharts, RegionalCatalog, ItunesPreviews } from './catalog.js';
+import { Discovery, ContextSignals } from './discovery.js';
+import { ClipCache, Prefetcher } from './prefetch.js';
+import { PlaylistBuilder, amazonCsv, amazonSearchUrl, youTubeSearchUrl } from './playlist.js';
+import { SessionService } from './sessions.js';
+import { DemoCatalog, withDemoAudio } from './demo.js';
+
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
+
+export async function createEngine({ backend, http, demo = false, autostart = true }) {
+  const store = await AppStore.open(backend);
+  await store.loadModels();
+  for (const p of store.profiles) { p.settings = cleanSettings(p.settings ?? defaultSettings(), KNOWN.map(l => l.code)); p.avgDecisionMs ??= 1500; p.runs ??= 0; }
+  const transport = demo ? withDemoAudio(http) : http;
+  const catalog = demo ? new DemoCatalog() : new RegionalCatalog(new DeezerCatalog(transport), new AppleCharts(transport));
+  const signals = new ContextSignals(store, catalog);
+  const discovery = new Discovery(catalog, store, signals);
+  const cache = new ClipCache(store, transport, catalog, demo ? null : new ItunesPreviews(transport));
+  const prefetcher = new Prefetcher(store, discovery, cache, signals);
+  const sessions = new SessionService(store, prefetcher, cache, discovery, new PlaylistBuilder(catalog, store));
+  prefetcher.activeProfiles = [store.profiles[0].id];
+  store.log('app_start', { app: VERSION, demo, ua: globalThis.navigator?.userAgent, storage: backend.kind });
+  if (autostart) prefetcher.start();
+
+  const genreNames = async () => new Map((await discovery.genres()).map(g => [g.id, g.name]));
+  const findRun = id => { const r = store.runs.find(x => x.id === id); if (!r) throw bad('Run not found', 404); return r; };
+  const names = r => r.profileIds.map(id => store.profiles.find(p => p.id === id)?.name ?? id);
+
+  const runView = r => {
+    let match = null;
+    if (r.profileIds.length === 2) {
+      const hist = store.pairs[pairKey(r.profileIds[0], r.profileIds[1])] ?? [], i = hist.findIndex(p => p.runId === r.id);
+      if (i >= 0) match = { ...hist[i], previous: i > 0 ? hist[i - 1].compatibility : null, sessions: i + 1, first: hist[0].compatibility };
+    }
+    return { id: r.id, startedAt: r.startedAt, mood: r.mood, profileIds: r.profileIds, youTubePlaylistUrl: r.youTubePlaylistUrl, votes: r.votes.length,
+      feedback: r.feedback, names: names(r), match,
+      playlist: r.playlist.map(p => ({ key: p.track.key, title: p.track.title, artist: p.track.artist, album: p.track.album, score: p.score, why: p.why,
+        amazon: amazonSearchUrl(p.track), youtube: youTubeSearchUrl(p.track) })) };
+  };
+
+  const routes = [
+    ['GET', /^\/api\/state$/, () => {
+      const { count, bytes } = cache.stats();
+      return {
+        demo, web: true, app: VERSION, local: true, storage: backend.kind, profiles: store.profiles,
+        hookFinder: Object.fromEntries(store.profiles.map(p => { const h = store.model(p.id).hook; return [p.id, { weights: h.weights,
+          stats: Object.fromEntries(Object.entries(h.stats).map(([k, v]) => [k, { samples: v.samples, positives: v.positives, hooked: v.hooked, score: Math.round(HookTuning.score(v) * 1000) / 1000 }])) }]; })),
+        cache: { clips: count, mb: Math.round(bytes / 104857.6) / 10, ready: prefetcher.readyTracks().length, target: prefetcher.target(), status: prefetcher.status, error: prefetcher.lastError ?? catalog.lastWarning },
+        languages: KNOWN, signals: { playlists: signals.enabled, lastfm: false, artists: Object.keys(store.artistContext).length },
+        youtube: { hasClient: false, connected: false, quotaLeft: 0, web: true },
+      };
+    }],
+    ['GET', /^\/api\/genres$/, () => discovery.genres()],
+    ['POST', /^\/api\/profiles$/, b => {
+      const name = String(b?.name ?? '').trim();
+      if (name.length < 1 || name.length > 40) throw bad('Name must be 1–40 characters');
+      const p = { id: uid(), name, settings: defaultSettings(), avgDecisionMs: 1500, runs: 0 };
+      store.profiles.push(p); store.saveSoon(100);
+      return p;
+    }],
+    ['PUT', /^\/api\/profiles\/([^/]+)\/settings$/, (b, [id]) => {
+      const p = store.profile(id);
+      p.settings = cleanSettings(b ?? {}, KNOWN.map(l => l.code));
+      store.saveSoon(300);
+      prefetcher.kick();   // restock: new language/genre rules evict clips that no longer qualify
+      return p;
+    }],
+    ['POST', /^\/api\/session$/, b => {
+      if (b?.converge) throw bad('Two-phone mode comes back with the relay (stage 3). Use "Two on this device" for now.');
+      if (!MOODS.includes(b?.mood ?? 'Any')) throw bad('Unknown mood');
+      const s = sessions.start(b?.profileIds ?? [], b?.mood ?? 'Any');
+      const primary = store.profile(s.profileIds[0]);
+      return { id: s.run.id, planned: s.planned, sampleSeconds: primary.settings.sampleSeconds, hookWeights: { ...store.model(primary.id).hook.weights },
+        compareHookFinders: primary.settings.compareHookFinders, joinCode: null };
+    }],
+    ['GET', /^\/api\/session\/([^/]+)\/next$/, async (_, [id], q) => sessions.next(id, clamp(+(q.get('count') ?? 4) || 4, 1, 10), await genreNames())],
+    ['POST', /^\/api\/session\/([^/]+)\/vote$/, (v, [id]) => {
+      if (!VOTES.includes(v?.vote)) throw bad('Unknown vote');
+      const features = v.features ? Object.fromEntries(Object.entries(v.features).filter(([k]) => HOOK_NAMES.includes(k)).map(([k, x]) => [k, clamp(+x || 0, 0, 1)])) : null;
+      const picker = ['v1', 'v2', 'crowd', 'cached'].includes(v.picker) ? v.picker : null;
+      const offset = typeof v.offset === 'number' && v.offset >= 0 && v.offset < 60 ? v.offset : null;
+      sessions.vote(id, v.key, v.profileId, v.vote, clamp(Math.round(+v.reactionMs || 0), 0, 60000), { offset, picker, features, replays: clamp(+v.replays || 0, 0, 20) });
+      store.saveSoon();
+      return null;
+    }],
+    ['POST', /^\/api\/session\/([^/]+)\/lost$/, (b, [id]) => { sessions.markLost(id, b.key); return null; }],
+    ['GET', /^\/api\/session\/([^/]+)\/now$/, () => { throw bad('Two-phone mode needs the relay (stage 3)', 404); }],
+    ['POST', /^\/api\/join$/, () => { throw bad('Joining a friend needs the relay (stage 3)'); }],
+    ['GET', /^\/api\/analysis\/todo$/, (_, __, q) => prefetcher.analysisTodo(clamp(+(q.get('count') ?? 4) || 4, 1, 20)).map(t => ({ key: t.key, clipUrl: 'clip:' + t.key }))],
+    ['POST', /^\/api\/analysis$/, b => {
+      if (b?.version !== 1) throw bad(`Fingerprint version ${b?.version} != 1; reload the page`, 409);
+      if (!store.setAudio(b.key, b.vector)) throw bad('Bad fingerprint');
+      store.saveSoon(5000);
+      return null;
+    }],
+    ['POST', /^\/api\/clip-offset$/, b => { cache.setOffset(b.key, +b.offset || 0); return null; }],
+    ['POST', /^\/api\/session\/([^/]+)\/playoff$/, async (_, [id]) => {
+      const nm = await genreNames();
+      return sessions.playoff(id).map(([a, b]) => ({ a: sessions.toDto(a, nm), b: sessions.toDto(b, nm) }));
+    }],
+    ['POST', /^\/api\/session\/([^/]+)\/duel$/, (b, [id]) => { sessions.duel(id, b.winner, b.loser); return null; }],
+    ['POST', /^\/api\/session\/([^/]+)\/finish$/, async (_, [id]) => runView(await sessions.finish(id, await genreNames()))],
+    ['GET', /^\/api\/runs$/, () => [...store.runs].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).slice(0, 50)
+      .map(r => ({ id: r.id, startedAt: r.startedAt, mood: r.mood, votes: r.votes.length, tracks: r.playlist.length, youTubePlaylistUrl: r.youTubePlaylistUrl, profileIds: r.profileIds }))],
+    ['GET', /^\/api\/runs\/([^/]+)$/, (_, [id]) => runView(findRun(id))],
+    ['GET', /^\/api\/runs\/([^/]+)\/amazon\.csv$/, async (_, [id]) => {
+      const run = findRun(id);
+      // ISRCs make the Amazon import exact; fetch the missing ones once and keep them.
+      for (const item of run.playlist) {
+        if (item.track.isrc) continue;
+        try { const fresh = await catalog.refresh(item.track); if (fresh) item.track = fresh; } catch { /* leave it blank */ }
+      }
+      store.saveSoon(100);
+      const d = new Date(run.startedAt), pad = n => String(n).padStart(2, '0');
+      return { file: true, type: 'text/csv', name: `HookMe ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}.csv`, text: '﻿' + amazonCsv(run.playlist) };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/feedback$/, (b, [id]) => runView(sessions.feedback(id, b?.tags ?? [], b?.note))],
+    ['POST', /^\/api\/clientlog$/, b => { store.log('client', { kind: b?.kind ?? 'error', msg: b?.msg, ms: b?.ms, key: b?.key }); store.saveSoon(); return null; }],
+    ['GET', /^\/api\/calibration$/, () => ({ running: false, status: 'web', done: 0, total: 0, result: null })],
+  ];
+
+  /** api(path, { method, body }) with the same shapes the C# server returned. Errors carry .status. */
+  async function api(path, { method = 'GET', body } = {}) {
+    const url = new URL(path, 'http://x');
+    for (const [m, re, fn] of routes) {
+      if (m !== method) continue;
+      const hit = url.pathname.match(re);
+      if (hit) return fn(body, hit.slice(1).map(decodeURIComponent), url.searchParams);
+    }
+    throw bad(`No route ${method} ${url.pathname}`, 404);
+  }
+
+  /** Clip bytes for "clip:KEY" URLs (playback and fingerprinting). */
+  const clip = key => cache.get(key);
+
+  return { api, clip, store, prefetcher, sessions, catalog, cache };
+}

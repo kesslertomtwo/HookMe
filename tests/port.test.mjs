@@ -1,0 +1,328 @@
+// Behaviour tests for the browser port (catalog, language, preference model, cache, playlist, full solo flow).
+// Cases marked "C#" mirror the lab tests of the same name. Run: node --test tests/engine.test.mjs tests/port.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { detect, allowed, UNKNOWN } from '../engine/lang.js';
+import { norm, newTrack, PreferenceModel, delta, features, popularity, similarity, sessionSize, defaultSettings, cleanSettings, converge, Mood } from '../engine/model.js';
+import { AppleCharts, DeezerCatalog, RegionalCatalog, ItunesPreviews } from '../engine/catalog.js';
+import { memoryBackend } from '../engine/store.js';
+import { chooseEvictions, wanted, ClipCache } from '../engine/prefetch.js';
+import { sequence, csvCell, amazonCsv } from '../engine/playlist.js';
+import { pickGenres, genreWeight, titleWords } from '../engine/discovery.js';
+import { createEngine } from '../engine/api.js';
+import { AppStore } from '../engine/store.js';
+
+const T = (key, genres = [132], artistId = 'a1', o = {}) => newTrack({ key, title: o.title ?? 'Song', artist: o.artist ?? artistId, artistId, genres, rank: o.rank ?? 1000, year: o.year ?? 2010, ...o });
+
+// ---------- language (C# LangTests) ----------
+test('language: detects common cases', () => {
+  assert.equal(detect('Corazón Partío'), 'es');
+  assert.equal(detect('Tití Me Preguntó', 'Un Verano Sin Ti'), 'es');
+  assert.equal(detect('Não Sei'), 'pt');
+  assert.equal(detect('Shape of You'), 'en');
+  assert.equal(detect('Feel It Still'), 'en');
+  assert.equal(detect('Ich will'), 'de');
+  assert.equal(detect('강남스타일'), 'ko');
+  assert.equal(detect('夜に駆ける'), 'ja');
+  assert.equal(detect('Кукла колдуна'), 'ru');
+});
+test('language: stays silent when unsure', () => {
+  assert.equal(detect('Despacito'), UNKNOWN);
+  assert.equal(detect(''), UNKNOWN);
+  assert.equal(detect('Blinding Lights (feat. Bad Bunny)'), UNKNOWN);
+  assert.equal(detect('Me Porto Bonito'), UNKNOWN);
+});
+test('language: settings filter', () => {
+  assert.ok(allowed('es', { languages: [] }));
+  assert.ok(!allowed('es', { languages: ['en'], allowUnknownLanguage: true }));
+  assert.ok(allowed('?', { languages: ['en'], allowUnknownLanguage: true }));
+  assert.ok(!allowed('?', { languages: ['en'], allowUnknownLanguage: false }));
+});
+
+// ---------- catalog ----------
+const FEED = JSON.parse(`{"feed":{"entry":[{"im:name":{"label":"Espresso"},"im:collection":{"im:name":{"label":"Espresso - Single"}},"link":[{"attributes":{"rel":"alternate","type":"text/html","href":"https://music.apple.com/us/album/x?i=1"}},{"im:duration":{"label":"30000"},"attributes":{"title":"Preview","rel":"enclosure","type":"audio/x-m4a","href":"https://audio-ssl.itunes.apple.com/p1.m4a","im:assetType":"preview"}}],"id":{"label":"https://music.apple.com/us/album/x?i=1","attributes":{"im:id":"1739659144"}},"im:artist":{"label":"Sabrina Carpenter","attributes":{"href":"https://music.apple.com/us/artist/sabrina-carpenter/390647681?uo=2"}},"im:releaseDate":{"label":"2024-04-11T00:00:00-07:00"}},{"im:name":{"label":"Second"},"link":{"attributes":{"rel":"enclosure","href":"https://p2.m4a"}},"id":{"attributes":{"im:id":"2"}},"im:artist":{"label":"Band Two"}}]}}`);
+
+test('Apple feed parses like C# (Parses_feed_entries, single/empty)', () => {
+  const list = AppleCharts.parse(FEED, 132);
+  assert.equal(list.length, 2);
+  const t = list[0];
+  assert.equal(t.key, 'it:1739659144'); assert.equal(t.title, 'Espresso'); assert.equal(t.artist, 'Sabrina Carpenter');
+  assert.equal(t.artistId, 'am:390647681'); assert.equal(t.previewUrl, 'https://audio-ssl.itunes.apple.com/p1.m4a');
+  assert.equal(t.year, 2024); assert.deepEqual(t.genres, [132]); assert.equal(t.album, 'Espresso - Single');
+  assert.ok(popularity(t) >= popularity(list[1]));
+  assert.equal(list[1].previewUrl, 'https://p2.m4a');
+  assert.equal(list[1].artistId, 'am:bandtwo');
+  assert.equal(AppleCharts.parse({ feed: { entry: { 'im:name': { label: 'Only' }, id: { attributes: { 'im:id': '7' } }, 'im:artist': { label: 'Solo' } } } }, 1).length, 1);
+  assert.equal(AppleCharts.parse({ feed: { author: {} } }, 1).length, 0);
+});
+
+const DEEZER_CHART = { data: [{ id: 5, title: 'Pegao', rank: 500000, preview: 'https://dz/p.mp3', artist: { id: 9, name: 'Camilo' }, album: { title: 'X' } }] };
+const APPLE_FEED = { feed: { entry: [{ 'im:name': { label: 'Espresso' }, id: { attributes: { 'im:id': '11' } }, 'im:artist': { label: 'Sabrina Carpenter', attributes: { href: 'https://music.apple.com/us/artist/s/390647681' } }, link: { attributes: { rel: 'enclosure', href: 'https://a/p.m4a' } } }] } };
+
+function fakeHttp(route) {
+  const requests = [];
+  const call = async url => { requests.push(url); const u = new URL(url); const r = route(u); if (r instanceof Error) throw r; return r; };
+  return { requests, jsonp: url => { assert.ok(url.includes('output=jsonp'), 'Deezer goes through JSONP'); return call(url); }, json: call,
+    async bytes(url) { requests.push(url); return route(new URL(url)); } };
+}
+const regional = http => new RegionalCatalog(new DeezerCatalog(http, { gapMs: 0, quotaBackoffMs: 0 }), new AppleCharts(http));
+
+test('mapped genre uses the region chart (C# Mapped_genre_uses_region_chart)', async () => {
+  const http = fakeHttp(u => u.host === 'itunes.apple.com' ? APPLE_FEED : DEEZER_CHART);
+  const cat = regional(http);
+  assert.deepEqual((await cat.genreChart(132, 50, 'US')).map(t => t.key), ['it:11']);
+  assert.equal(http.requests.length, 1);
+  assert.ok(http.requests[0].includes('itunes.apple.com/us/rss/topsongs/limit=50/genre=14/json'));
+  assert.equal(cat.lastWarning, null);
+});
+
+test('Apple failure or unmapped genre falls back to Deezer', async () => {
+  const cat = regional(fakeHttp(u => u.host === 'itunes.apple.com' ? new Error('HTTP 503') : DEEZER_CHART));
+  assert.deepEqual((await cat.genreChart(132, 50, 'US')).map(t => t.key), ['dz:5']);
+  assert.ok(cat.lastWarning.includes('used Deezer'));
+  const http2 = fakeHttp(() => DEEZER_CHART);
+  assert.deepEqual((await regional(http2).genreChart(999, 50, 'US')).map(t => t.key), ['dz:5']);
+  assert.ok(!http2.requests.some(r => r.includes('itunes')));
+  const t = (await regional(http2).genreChart(999, 50, 'US'))[0];
+  assert.equal(t.title, 'Pegao'); assert.equal(t.artistId, '9'); assert.equal(t.album, 'X'); assert.equal(t.rank, 500000);
+});
+
+test('Apple artist is resolved to a Deezer id once', async () => {
+  const http = fakeHttp(u => ({
+    '/search/artist': { data: [{ id: 1, name: 'Sabrina Carpenters Cover Band' }, { id: 4207, name: 'Sabrina Carpenter' }] },
+    '/artist/4207/related': { data: [{ id: 77, name: 'Olivia Rodrigo', nb_fan: 100 }] },
+    '/artist/4207/top': DEEZER_CHART,
+  })[u.pathname] ?? { error: { code: 800, message: 'no data' } });
+  const cat = regional(http);
+  assert.deepEqual((await cat.relatedArtists('am:390647681', 'Sabrina Carpenter')).map(a => a.id), ['77']);
+  await cat.artistTop('am:390647681', 'Sabrina Carpenter', 3, [132], null);
+  assert.equal(http.requests.filter(r => r.includes('/search/artist')).length, 1, 'name lookup cached');
+  await cat.artistTop('4207', 'Sabrina Carpenter', 3, [132], null);
+  assert.equal(http.requests.filter(r => r.includes('/search/artist')).length, 1, 'Deezer ids need no lookup');
+});
+
+test('Apple track refresh gets the ISRC and keeps the Apple preview', async () => {
+  const cat = regional(fakeHttp(u => ({
+    '/search': { data: [{ id: 321, title: 'Espresso', artist: { id: 4207, name: 'Sabrina Carpenter' } }] },
+    '/track/321': { id: 321, isrc: 'USUM72401994', release_date: '2024-04-11', preview: 'https://dz/new.mp3' },
+  })[u.pathname]));
+  const fresh = await cat.refresh(T('it:11', [132], 'am:1', { title: 'Espresso', artist: 'Sabrina Carpenter', previewUrl: 'https://a/p.m4a', year: null }));
+  assert.equal(fresh.isrc, 'USUM72401994'); assert.equal(fresh.previewUrl, 'https://a/p.m4a'); assert.equal(fresh.year, 2024); assert.equal(fresh.key, 'it:11');
+});
+
+test('Deezer quota error backs off once, other errors throw', async () => {
+  let n = 0;
+  const http = fakeHttp(() => (n++ === 0 ? { error: { code: 4 } } : DEEZER_CHART));
+  const dz = new DeezerCatalog(http, { gapMs: 0, quotaBackoffMs: 0 });
+  assert.equal((await dz.genreChart(1, 10)).length, 1);
+  await assert.rejects(new DeezerCatalog(fakeHttp(() => ({ error: { code: 800 } })), { gapMs: 0 }).genres(), /Deezer error/);
+});
+
+test('iTunes preview match needs artist and title to agree', () => {
+  const root = { results: [{ artistName: 'Other', trackName: 'Hello', previewUrl: 'x' }, { artistName: 'Adele', trackName: 'Hello (Live)', previewUrl: 'https://ok' }] };
+  assert.equal(ItunesPreviews.bestMatch(root, 'Adele', 'Hello'), 'https://ok');
+  assert.equal(ItunesPreviews.bestMatch(root, 'Adele', 'Skyfall'), null);
+});
+
+test('norm strips credits and punctuation', () => {
+  assert.equal(norm('Daft Punk (feat. Pharrell)'), 'daftpunk');
+  assert.equal(norm('AC/DC'), 'acdc');
+  assert.equal(norm('Beyoncé - Live'), 'beyoncé');
+});
+
+// ---------- preference model ----------
+test('preference: vote deltas, hooked = love × 1.5, skip changes nothing', () => {
+  assert.deepEqual(delta('g', 'Love', 1), [1.5, 0]);
+  assert.deepEqual(delta('a', 'Hooked', 1), [3, 0]);
+  assert.deepEqual(delta('g', 'NotThis', 1), [0.3, 0]);
+  assert.deepEqual(delta('g', 'KillGenre', 1), [0, 2.5]);
+  const m = new PreferenceModel(), t = T('k1', [7], '9', { title: 'Shape of You' });
+  m.applyVote(t, 'Skip', 1000, 4000, Mood.Any);
+  assert.ok(m.seen.has('k1')); assert.equal(Object.keys(m.contexts).length, 0);
+  m.applyVote(t, 'Love', 1000, 4000, Mood.HighBright);
+  assert.ok(m.get('*', 'g:7')[0] > 1 && m.get('HighBright', 'g:7')[0] > 1);
+  assert.ok(features(t).includes('l:en'));
+  m.applyVote(T('k2', [7], '9'), 'KillGenre', 1000, 4000, Mood.Any);
+  assert.ok(m.rejected.has('k2'));
+});
+test('preference: Deezer artist id preferred over Apple id (C#)', () => {
+  const m = new PreferenceModel();
+  m.applyVote(T('it:1', [1], 'am:55', { artist: 'Muse' }), 'Love', 0, 4000, Mood.Any);
+  assert.equal(m.artistIds.muse, 'am:55');
+  m.applyVote(T('dz:2', [1], '705', { artist: 'Muse' }), 'Love', 0, 4000, Mood.Any);
+  assert.equal(m.artistIds.muse, '705');
+  m.applyVote(T('it:3', [1], 'am:55', { artist: 'Muse' }), 'Love', 0, 4000, Mood.Any);
+  assert.equal(m.artistIds.muse, '705');
+});
+test('preference: model survives a JSON round trip; similarity is symmetric and bounded', () => {
+  const a = new PreferenceModel(), b = new PreferenceModel();
+  for (let i = 0; i < 8; i++) { a.applyVote(T('x' + i, [i % 3], 'ar' + i), 'Love', 500, 4000, Mood.Any); b.applyVote(T('y' + i, [i % 3], 'ar' + i), i % 2 ? 'Love' : 'NotThis', 500, 4000, Mood.Any); }
+  const a2 = new PreferenceModel(JSON.parse(JSON.stringify(a)));
+  assert.deepEqual([...a2.seen], [...a.seen]); assert.deepEqual(a2.contexts, a.contexts);
+  const s1 = similarity(a, b), s2 = similarity(b, a);
+  assert.ok(Math.abs(s1 - s2) < 1e-12 && s1 >= 0 && s1 <= 1);
+  assert.equal(similarity(a, a2) > 0.5, true);
+});
+test('settings clamp like the server and session size follows the budget', () => {
+  const s = cleanSettings({ sampleSeconds: 99, playlistLength: 1, adventure: 7, country: 'cr', languages: ['en', 'xx'], lovedGenres: [1, 2], hatedGenres: [2] }, ['en', 'es']);
+  assert.equal(s.sampleSeconds, 10); assert.equal(s.playlistLength, 5); assert.equal(s.adventure, 1); assert.equal(s.country, 'CR');
+  assert.deepEqual(s.languages, ['en']); assert.deepEqual(s.lovedGenres, [1]);
+  assert.equal(sessionSize(defaultSettings(), 1500), 32);
+});
+test('converge: agreement ignores skips; compatibility blends similarity', () => {
+  const v = (k, p, vote) => ({ trackKey: k, profileId: p, vote });
+  const c = converge([v('1', 'a', 'Love'), v('1', 'b', 'Keep'), v('2', 'a', 'NotThis'), v('2', 'b', 'Love'), v('3', 'a', 'Skip'), v('3', 'b', 'Love')], 'a', 'b', 0.5, null);
+  assert.equal(c.samples, 3); assert.equal(c.agree, 1); assert.equal(c.disagree, 1); assert.equal(c.bothLiked, 1);
+  assert.equal(c.compatibility, Math.round(100 * (0.6 * 0.5 + 0.4 * 0.5)));
+});
+
+// ---------- discovery ----------
+test('discovery: hated genres never drawn; range sets how many genres', () => {
+  const genres = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => ({ id, name: 'g' + id }));
+  const s = { ...defaultSettings(), hatedGenres: [3], range: 0 };
+  const m = [new PreferenceModel()];
+  assert.equal(genreWeight(3, m, s), 0);
+  for (let i = 0; i < 30; i++) { const p = pickGenres(genres, m, s); assert.equal(p.length, 2); assert.ok(!p.includes(3)); }
+  assert.equal(pickGenres(genres, m, { ...s, range: 1 }).length, 8);
+  assert.deepEqual(titleWords('Best Chill Vibes 2024 - Late Night'), ['chill', 'vibes', 'late', 'night']);
+});
+
+// ---------- cache ----------
+test('cache: unwanted first, then least recently used, until under the cap', () => {
+  const e = (k, bytes, used) => ({ trackKey: k, bytes, lastUsed: new Date(used).toISOString() });
+  const v = chooseEvictions([e('a', 100, 3), e('b', 100, 1), e('c', 100, 2), e('bad', 50, 9)], 150, k => k === 'bad');
+  assert.deepEqual(v, ['bad', 'b', 'c']);
+});
+test('cache: expired Deezer link is refreshed once; oversize clips are refused', async () => {
+  const store = await AppStore.open(memoryBackend());
+  let refreshed = 0;
+  const cat = { refresh: async t => { refreshed++; return { ...t, previewUrl: 'https://fresh' }; } };
+  const http = { bytes: async url => url === 'https://fresh' ? { status: 200, type: 'audio/mpeg', body: new Uint8Array(10) } : { status: 403, body: null } };
+  const cache = new ClipCache(store, http, cat, null);
+  const t = T('dz:1', [1], '1', { previewUrl: 'https://old' });
+  store.tracks.set(t.key, t);
+  assert.equal(await cache.ensure(t, 'US'), true);
+  assert.equal(refreshed, 1);
+  assert.equal((await cache.get('dz:1')).bytes.length, 10);
+  const big = new ClipCache(store, { bytes: async () => ({ status: 200, body: new Uint8Array(3_000_001) }) }, cat, null);
+  assert.equal(await big.ensure(T('dz:2', [1], '1', { previewUrl: 'https://x' }), 'US'), false);
+});
+test('wanted: seen, rejected, hated, sunk genre, calibration and language are out', () => {
+  const s = { ...defaultSettings(), hatedGenres: [9], languages: ['en'], allowUnknownLanguage: false };
+  const m = new PreferenceModel();
+  m.seen.add('seen');
+  for (let i = 0; i < 3; i++) m.applyVote(T('kg' + i, [5], 'z' + i), 'KillGenre', 0, 4000, Mood.Any);
+  assert.ok(wanted(T('ok', [1], 'x', { title: 'Shape of You' }), [m], s));
+  assert.ok(!wanted(T('seen', [1], 'x', { title: 'Shape of You' }), [m], s));
+  assert.ok(!wanted(T('h', [9], 'x', { title: 'Shape of You' }), [m], s));
+  assert.ok(!wanted(T('sunk', [5], 'x', { title: 'Shape of You' }), [m], s));
+  assert.ok(!wanted(T('es', [1], 'x', { title: 'Corazón Partío' }), [m], s));
+  assert.ok(!wanted({ ...T('c', [1], 'x', { title: 'Shape of You' }), source: 'calib:1' }, [m], s));
+});
+
+// ---------- playlist ----------
+test('playlist order: no artist twice in a row when avoidable, loudest near two-thirds', () => {
+  const items = ['a', 'a', 'a', 'b', 'b', 'c', 'd', 'e', 'f'].map((ar, i) => ({ ar, v: i }));
+  const out = sequence(items, x => x.v, x => x.ar);
+  assert.equal(out.length, items.length);
+  for (let i = 1; i < out.length; i++) assert.notEqual(out[i].ar, out[i - 1].ar);
+  assert.deepEqual(sequence(items.slice(0, 3), x => x.v, x => x.ar), items.slice(0, 3), 'short lists untouched');
+});
+test('Amazon CSV escapes commas, quotes and formula starts', () => {
+  assert.equal(csvCell('=SUM(A1)'), "'=SUM(A1)");
+  assert.equal(csvCell('a,"b"'), '"a,""b"""');
+  assert.equal(amazonCsv([{ track: { title: 'T', artist: 'A', album: '', isrc: 'X1' } }]), 'Title,Artist,Album,ISRC\r\nT,A,,X1\r\n');
+});
+
+// ---------- full solo run on the demo catalog ----------
+const noNet = { jsonp: async () => { throw new Error('offline'); }, json: async () => { throw new Error('offline'); }, bytes: async () => { throw new Error('offline'); } };
+
+test('full solo run: start → adaptive samples → playoff → playlist → CSV → history, and it persists', async () => {
+  const backend = memoryBackend();
+  const e = await createEngine({ backend, http: noNet, demo: true, autostart: false });
+  const st = await e.api('/api/state');
+  assert.equal(st.profiles.length, 1);
+  const me = st.profiles[0].id;
+  const genres = await e.api('/api/genres');
+  assert.equal(genres.length, 10);
+  await e.api(`/api/profiles/${me}/settings`, { method: 'PUT', body: { ...st.profiles[0].settings, budgetMinutes: 1, lovedGenres: [132] } });
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  assert.ok(s.planned >= 8);
+  const seen = new Set();
+  let n = 0;
+  while (n < s.planned) {
+    const items = await e.api(`/api/session/${s.id}/next?count=2`);
+    if (!items.length) break;
+    for (const it of items) {
+      assert.ok(!seen.has(it.key), 'never the same sample twice'); seen.add(it.key);
+      const clip = await e.clip(it.key);
+      assert.ok(clip.bytes.length > 1000 && clip.type === 'audio/wav');
+      if (it.needsAudio) await e.api('/api/analysis', { method: 'POST', body: { key: it.key, version: 1, vector: Array.from({ length: 28 }, (_, i) => Math.sin(n + i)) } });
+      const vote = it.genres.includes('Pop') ? (n % 3 ? 'Love' : 'Hooked') : n % 2 ? 'NotThis' : 'Keep';
+      await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote, reactionMs: 900, offset: 3.5, picker: 'v2', features: { repeat: 0.9, energy: 0.2 } } });
+      n++;
+    }
+  }
+  assert.equal(n, s.planned, 'session reaches its planned length');
+  const pairs = await e.api(`/api/session/${s.id}/playoff`, { method: 'POST' });
+  for (const p of pairs) await e.api(`/api/session/${s.id}/duel`, { method: 'POST', body: { winner: p.a.key, loser: p.b.key } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.equal(run.playlist.length, 30);
+  assert.equal(new Set(run.playlist.map(p => p.key)).size, 30, 'no duplicates');
+  assert.ok(run.playlist.every(p => p.why && p.youtube.startsWith('https://www.youtube.com/')));
+  assert.ok(run.playlist.some(p => p.why === 'It hooked you'));
+  const csv = await e.api(`/api/runs/${run.id}/amazon.csv`);
+  assert.equal(csv.text.split('\r\n').length, 32);
+  assert.ok(csv.text.includes('DEMO'), 'ISRCs filled');
+  await e.api(`/api/runs/${run.id}/feedback`, { method: 'POST', body: { tags: ['Bangers'], note: 'ok' } });
+  assert.equal((await e.api('/api/runs')).length, 1);
+  await assert.rejects(e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any', converge: true } }), /relay/);
+  await assert.rejects(e.api(`/api/session/${s.id}/next`), e2 => e2.status === 404);
+  const hooks = (await e.api('/api/state')).hookFinder[me];
+  assert.ok(hooks.stats.v2.samples > 0);
+  await e.store.saveAll();
+
+  // Reopen from the same storage: history, votes and learned taste carry over.
+  const e2 = await createEngine({ backend, http: noNet, demo: true, autostart: false });
+  assert.equal((await e2.api('/api/runs')).length, 1);
+  const r2 = await e2.api(`/api/runs/${run.id}`);
+  assert.equal(r2.feedback.tags[0], 'Bangers');
+  assert.equal(e2.store.model(me).seen.size, e.store.model(me).seen.size);
+  assert.ok(e2.store.model(me).genreMean(132) > 0.6, 'loved Pop is remembered');
+  assert.ok(e2.store.audioStats.n > 0);
+  // Second run starts from the stocked cache and never repeats a judged sample.
+  const s2 = await e2.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'HighBright' } });
+  const more = await e2.api(`/api/session/${s2.id}/next?count=4`);
+  assert.equal(more.length, 4);
+  for (const it of more) assert.ok(!seen.has(it.key));
+});
+
+test('duo on one device: both must like a song for it to lead the playlist', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const a = (await e.api('/api/state')).profiles[0].id;
+  const b = (await e.api('/api/profiles', { method: 'POST', body: { name: 'Friend' } })).id;
+  await assert.rejects(e.api('/api/profiles', { method: 'POST', body: { name: '' } }), /1–40/);
+  await assert.rejects(e.api('/api/session', { method: 'POST', body: { profileIds: [a, a], mood: 'Any' } }), /different/);
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [a, b], mood: 'Any' } });
+  const items = await e.api(`/api/session/${s.id}/next?count=6`);
+  for (const [i, it] of items.entries()) {
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: a, vote: 'Love', reactionMs: 800 } });
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: b, vote: i < 2 ? 'Keep' : 'NotThis', reactionMs: 800 } });
+  }
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.deepEqual(run.playlist.slice(0, 2).map(p => p.why), ['Loved by one of you, kept by the other', 'Loved by one of you, kept by the other']);
+  assert.ok(run.match && run.match.samples === 6 && run.match.bothLiked === 2);
+  assert.deepEqual(run.names, ['Me', 'Friend']);
+});
+
+test('a clip that fails frees its slot, so the session still reaches its length', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  const [first] = await e.api(`/api/session/${s.id}/next?count=1`);
+  await e.api(`/api/session/${s.id}/lost`, { method: 'POST', body: { key: first.key } });
+  assert.equal(await e.clip(first.key), null, 'lost clip deleted');
+  let total = 0;
+  for (let i = 0; i < 100 && total < s.planned; i++) total += (await e.api(`/api/session/${s.id}/next?count=4`)).length;
+  assert.equal(total, s.planned);
+});

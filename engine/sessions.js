@@ -1,0 +1,211 @@
+// Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
+import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language } from './model.js';
+import { pick, overlap, GenreWindow } from './taste.js';
+import { TasteService } from './discovery.js';
+import { PlaylistBuilder } from './playlist.js';
+import { AUDIO_VERSION } from './store.js';
+
+const uid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
+const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+export class SessionService {
+  constructor(store, prefetcher, cache, discovery, builder) {
+    this.store = store; this.prefetcher = prefetcher; this.cache = cache; this.discovery = discovery; this.builder = builder;
+    this.sessions = new Map();
+    this.taste = new TasteService(store);
+    this.rng = Math.random;
+    prefetcher.protected = () => {
+      const keep = new Set(this.crowdKeep());
+      for (const s of this.sessions.values()) for (const k of s.served) keep.add(k);
+      return keep;
+    };
+  }
+
+  /** Clips someone got hooked on that another listener hasn't heard yet: worth keeping for them. */
+  crowdKeep() {
+    const st = this.store, profiles = st.profiles.map(p => p.id);
+    return Object.entries(st.hookMarks)
+      .filter(([k]) => profiles.some(p => !st.model(p).seen.has(k)))
+      .map(([k, marks]) => ({ k, at: Math.max(...marks.map(m => Date.parse(m.at))) }))
+      .sort((a, b) => b.at - a.at).slice(0, 200).map(x => x.k);
+  }
+
+  /** Tracks other, similar listeners got hooked on → a priority and the spot they were hooked at. */
+  crowd(listeners) {
+    const st = this.store, result = new Map(), sims = new Map();
+    const sim = other => {
+      if (!sims.has(other)) sims.set(other, listeners.reduce((a, l) => a + similarity(st.model(l), st.model(other)), 0) / listeners.length);
+      return sims.get(other);
+    };
+    for (const [key, marks] of Object.entries(st.hookMarks)) {
+      const others = marks.filter(m => !listeners.includes(m.profileId));
+      if (others.length === 0) continue;
+      let best = others[0];
+      for (const m of others) if (sim(m.profileId) > sim(best.profileId)) best = m;
+      const weight = others.reduce((a, m) => a + sim(m.profileId), 0);
+      if (weight <= 0.05) continue;
+      result.set(key, { boost: Math.min(0.2, 0.12 * weight), offset: best.offsetSec });
+    }
+    return result;
+  }
+
+  get(id) { const s = this.sessions.get(id); if (!s) throw err('Session not found', 404); return s; }
+  models(s) { return s.profileIds.map(id => this.store.model(id)); }
+  settings(s) { return this.store.profile(s.profileIds[0]).settings; }
+
+  start(profileIds, mood) {
+    if (!Array.isArray(profileIds) || profileIds.length < 1 || profileIds.length > 2) throw err('One or two profiles');
+    if (new Set(profileIds).size !== profileIds.length) throw err('Pick two different people');
+    const primary = this.store.profile(profileIds[0]);
+    for (const id of profileIds) { const p = this.store.profile(id); this.store.model(id).decay(); p.runs++; }
+    this.prefetcher.activeProfiles = [...profileIds];
+    const run = { id: uid(12), profileIds: [...profileIds], mood, startedAt: new Date().toISOString(), finishedAt: null,
+      votes: [], playlist: [], youTubePlaylistUrl: null, feedback: null };
+    const s = { run, profileIds: [...profileIds], mood, planned: sessionSize(primary.settings, primary.avgDecisionMs), served: [], lost: new Set(), pairs: [], lastPhase: null };
+    this.sessions.set(run.id, s);
+    this.store.log('session_start', { run: run.id, app: VERSION, mood, planned: s.planned, settings: primary.settings, ready: this.prefetcher.readyTracks().length,
+      profiles: profileIds.map(id => ({ id, name: this.store.profile(id).name, runs: this.store.profile(id).runs, votes: this.store.model(id).seen.size })) });
+    return s;
+  }
+
+  /** Each listener's taste model, including this session's votes so far. */
+  tasteModels(s) {
+    const current = s.run.votes.map(v => ({ v, mood: s.mood }));
+    return s.profileIds.map(p => this.taste.build(p, s.mood, current));
+  }
+
+  match(s) {
+    if (s.profileIds.length !== 2) return null;
+    if (s.matchCache?.votes === s.run.votes.length) return s.matchCache.view;
+    const [a, b] = s.profileIds, st = this.store;
+    const prev = (st.pairs[pairKey(a, b)] ?? []).findLast(p => p.runId !== s.run.id)?.compatibility;
+    let view = converge(s.run.votes, a, b, similarity(st.model(a), st.model(b)), prev);
+    const gps = this.tasteModels(s);
+    const reference = [...st.tracks.values()].filter(t => t.audio != null || st.clips.has(t.key)).slice(0, 400).map(this.taste.itemOf);
+    if (reference.length > 0 && gps.every(g => g.count >= 6)) { const o = overlap(gps[0], gps[1], reference); view = withOverlap(view, o.overlap, o.shared); }
+    s.matchCache = { votes: s.run.votes.length, view };
+    return view;
+  }
+
+  /** Adaptive: each batch is chosen with everything learned from the votes so far. */
+  async next(id, count, names) {
+    const s = this.get(id);
+    count = Math.min(count, s.planned - s.served.length);
+    if (count <= 0) return [];
+    const models = this.models(s), settings = this.settings(s);
+    const poolNow = () => this.prefetcher.readyTracks().filter(t => !s.served.includes(t.key) && !s.lost.has(t.key));
+    let pool = poolNow();
+    if (pool.length < count) {
+      // First run (or cache drained): fetch just enough to start, then let the background fill the rest.
+      await this.prefetcher.runPass(s.served.length + count + 6);
+      pool = poolNow();
+    }
+    const crowd = this.crowd(s.profileIds);
+    // Reserved slots: up to 1 in 5 samples go to songs similar listeners got hooked on, if they pass this listener's vetoes.
+    const picks = [], traces = [];
+    const quota = Math.max(1, Math.trunc(s.planned / 5)) - s.served.filter(k => crowd.has(k)).length;
+    for (const t of pool.filter(t => crowd.has(t.key)).sort((a, b) => crowd.get(b.key).boost - crowd.get(a.key).boost)) {
+      if (picks.length >= Math.min(quota, count)) break;
+      if (beliefScore(t, models, s.mood, settings) > 0) { picks.push(t); traces.push({ key: t.key, mode: 'crowd' }); }
+    }
+    const rest = pool.filter(t => !crowd.has(t.key));
+    // Taste map: each listener's Gaussian-process model, then probe / focus / fun-guard selection.
+    const gps = this.tasteModels(s), votes = s.run.votes;
+    const byTrack = new Map();
+    for (const v of votes) { if (!byTrack.has(v.trackKey)) byTrack.set(v.trackKey, []); byTrack.get(v.trackKey).push(v); }
+    const recentPositives = [...byTrack.values()].map(g => s.profileIds.every(p => g.some(v => v.profileId === p && isPositive(v.vote))));
+    const history = Math.min(...gps.map(g => g.count)) - byTrack.size;
+    const recentGenres = s.served.slice(-GenreWindow).map(k => this.store.tracks.get(k)?.genres).filter(Boolean);
+    const ctx = { progress: s.served.length / Math.max(1, s.planned), adventure: settings.adventure, playlistLength: settings.playlistLength,
+      recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng };
+    const r = pick(rest, count - picks.length, gps, this.taste.itemOf, ctx);
+    s.lastPhase = r.phase;
+    picks.push(...r.picks); traces.push(...r.trace);
+    const first = s.served.length;
+    s.served.push(...picks.map(p => p.key));
+    picks.forEach((t, i) => {
+      const tr = traces.find(x => x.key === t.key) ?? {};
+      this.store.log('pick', { run: s.run.id, i: first + i, key: t.key, title: t.title, artist: t.artist, genres: t.genres.map(g => names.get(g) ?? String(g)),
+        src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
+        mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, pool: pool.length });
+    });
+    return picks.map(t => this.toDto(t, names, crowd.get(t.key)?.offset ?? null));
+  }
+
+  toDto(t, names, hookOffset = null) {
+    return { key: t.key, clipUrl: 'clip:' + t.key, offset: this.store.clips.get(t.key)?.bestOffsetSec ?? null, title: t.title, artist: t.artist,
+      genres: t.genres.map(g => names.get(g) ?? '').filter(Boolean), hookOffset, needsAudio: t.audio == null || t.audioVersion !== AUDIO_VERSION };
+  }
+
+  /** The browser couldn't play a served clip: free its slot so the session still reaches its planned length. */
+  markLost(id, key) {
+    const s = this.get(id), i = s.served.indexOf(key);
+    if (i >= 0) { s.served.splice(i, 1); s.lost.add(key); }
+    this.store.log('lost', { run: s.run.id, key });
+    this.cache.remove(key);
+  }
+
+  vote(id, key, profileId, vote, reactionMs, play = null) {
+    const s = this.get(id), st = this.store;
+    if (!s.profileIds.includes(profileId)) throw err('Profile not in session');
+    const t = st.tracks.get(key);
+    if (!t) throw err('Unknown track', 404);
+    const p = st.profile(profileId), model = st.model(profileId), sampleMs = p.settings.sampleSeconds * 1000;
+    model.applyVote(t, vote, reactionMs, sampleMs, s.mood);
+    if (play) model.hook.record(play, vote, reactionMs, sampleMs);
+    if (vote === 'Hooked' && play?.offset != null) {
+      const marks = (st.hookMarks[key] ??= []).filter(m => m.profileId !== profileId);
+      marks.push({ profileId, offsetSec: Math.round(Math.max(0, play.offset) * 100) / 100, at: new Date().toISOString() });
+      st.hookMarks[key] = marks;
+    }
+    if (vote !== 'Skip' && reactionMs > 0) p.avgDecisionMs = 0.9 * p.avgDecisionMs + 0.1 * Math.min(reactionMs, 15000);
+    s.run.votes.push({ trackKey: key, profileId, vote, reactionMs, at: new Date().toISOString(), play });
+    st.log('vote', { run: s.run.id, key, profile: profileId, vote, rt: reactionMs, at: play?.offset, picker: play?.picker, replays: play?.replays || undefined });
+  }
+
+  feedback(runId, tags, note) {
+    const r = this.store.runs.find(x => x.id === runId);
+    if (!r) throw err('Unknown run', 404);
+    const clean = [...new Set((tags ?? []).map(t => String(t).trim()).filter(t => t.length > 0 && t.length <= 40))].slice(0, 12);
+    note = typeof note === 'string' && note.trim() ? note.trim().slice(0, 1000) : null;
+    r.feedback = { tags: clean, note, at: new Date().toISOString() };
+    this.store.log('feedback', { run: runId, tags: clean, note });
+    this.store.saveSoon(100);
+    return r;
+  }
+
+  playoff(id) {
+    const s = this.get(id), seen = new Set(), liked = [];
+    for (const v of s.run.votes) if (isPositive(v.vote) && !seen.has(v.trackKey)) { seen.add(v.trackKey); const t = this.store.tracks.get(v.trackKey); if (t) liked.push(t); }
+    const pairs = PlaylistBuilder.playoffPairs(liked, this.models(s), s.mood, this.settings(s));
+    s.pairs = pairs.map(([a, b]) => [a.key, b.key]);
+    return pairs;
+  }
+
+  duel(id, winner, loser) {
+    const s = this.get(id);
+    if (!s.pairs.some(([a, b]) => (a === winner && b === loser) || (a === loser && b === winner))) throw err('Not a playoff pair');
+    const w = this.store.tracks.get(winner), l = this.store.tracks.get(loser);
+    for (const m of this.models(s)) m.applyDuel(w, l, s.mood);
+  }
+
+  async finish(id, names) {
+    const s = this.get(id), st = this.store;
+    s.run.playlist = await this.builder.build(s.run, this.models(s), this.settings(s), names, this.tasteModels(s), this.taste.itemOf);
+    s.run.finishedAt = new Date().toISOString();
+    const m = this.match(s);
+    if (m) (st.pairs[pairKey(s.profileIds[0], s.profileIds[1])] ??= []).push({ runId: s.run.id, at: new Date().toISOString(), compatibility: m.compatibility, bothLiked: m.bothLiked, samples: m.samples });
+    st.runs.push(s.run);
+    st.log('finish', { run: s.run.id, served: s.served.length, votes: s.run.votes.length, lost: s.lost.size,
+      match: m ? { compatibility: m.compatibility, bothLiked: m.bothLiked, samples: m.samples } : null,
+      playlist: s.run.playlist.map(p => ({ key: p.track.key, title: p.track.title, artist: p.track.artist, score: p.score, why: p.why })) });
+    // Judged once: the clip has done its job, unless it hooked someone and another listener hasn't heard it yet.
+    const keep = new Set(this.crowdKeep());
+    for (const k of new Set(s.run.votes.map(v => v.trackKey))) if (!keep.has(k)) this.cache.remove(k);
+    await st.saveAll();
+    this.sessions.delete(id);
+    this.prefetcher.kick();
+    return s.run;
+  }
+}
+

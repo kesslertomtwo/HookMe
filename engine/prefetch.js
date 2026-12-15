@@ -1,0 +1,220 @@
+// Clip cache and background stocking: port of ClipCache.cs and Prefetcher.cs. Clip bytes live in IndexedDB.
+import { Mood, artistKey, langAllowed, sessionSize } from './model.js';
+import { joint } from './taste.js';
+import { TasteService } from './discovery.js';
+import { AUDIO_VERSION } from './store.js';
+
+export const MAX_CLIP_BYTES = 3_000_000;
+
+export function extensionFor(type, url) {
+  if (type === 'audio/mpeg' || type === 'audio/mp3') return '.mp3';
+  if (['audio/mp4', 'audio/x-m4a', 'audio/aac'].includes(type)) return '.m4a';
+  if (['audio/wav', 'audio/x-wav', 'audio/wave'].includes(type)) return '.wav';
+  return /\.m4a/i.test(url) ? '.m4a' : '.mp3';
+}
+const mimeFor = ext => ext === '.m4a' ? 'audio/mp4' : ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+
+/** Drops unwanted clips first, then least-recently-used until under the cap. */
+export function chooseEvictions(entries, capBytes, unwanted) {
+  const victims = entries.filter(e => unwanted(e.trackKey)).map(e => e.trackKey), v = new Set(victims);
+  let total = entries.filter(e => !v.has(e.trackKey)).reduce((s, e) => s + e.bytes, 0);
+  for (const e of entries.filter(e => !v.has(e.trackKey)).sort((a, b) => Date.parse(a.lastUsed) - Date.parse(b.lastUsed))) {
+    if (total <= capBytes) break;
+    victims.push(e.trackKey); total -= e.bytes;
+  }
+  return victims;
+}
+
+export class ClipCache {
+  constructor(store, http, catalog, itunes) { this.store = store; this.http = http; this.cat = catalog; this.itunes = itunes; }
+  has(key) { return this.store.clips.has(key); }
+
+  /** Clip bytes for playback; marks it used. null if not cached. */
+  async get(key) {
+    const c = this.store.clips.get(key);
+    if (!c) return null;
+    c.lastUsed = new Date().toISOString();
+    const rec = await this.store.backend.getClip(key);
+    if (!rec) { this.store.clips.delete(key); return null; }
+    return { bytes: rec.bytes, type: rec.type ?? mimeFor(c.ext) };
+  }
+
+  /** Downloads the clip if missing. Deezer preview links expire, so a 403 (or a blocked fetch) triggers one refresh. */
+  async ensure(t, country) {
+    if (this.has(t.key)) return true;
+    let url = t.previewUrl;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (url == null && attempt === 0) {
+        try { const fresh = await this.cat.refresh(t); if (fresh) { this.remember(fresh); url = fresh.previewUrl; } } catch { /* fall through */ }
+      }
+      if (url == null && this.itunes) { try { url = await this.itunes.find(t.artist, t.title, country); } catch { /* none */ } }
+      if (url == null) return false;
+      let resp;
+      try { resp = await this.http.bytes(url); }
+      catch { resp = { status: 403, body: null }; }   // cross-origin 403s surface as network errors in a browser
+      if ((resp.status === 403 || resp.status === 410) && attempt === 0) {
+        try { url = (await this.cat.refresh(t))?.previewUrl ?? null; } catch { url = null; }
+        continue;
+      }
+      if (!resp.body || resp.status >= 400) return false;
+      const bytes = resp.body;
+      if (bytes.length === 0 || bytes.length > MAX_CLIP_BYTES) return false;
+      const ext = extensionFor(resp.type?.split(';')[0], url);
+      await this.store.backend.putClip(t.key, bytes, mimeFor(ext));
+      const now = new Date().toISOString();
+      this.store.clips.set(t.key, { trackKey: t.key, ext, bytes: bytes.length, addedAt: now, lastUsed: now, bestOffsetSec: null });
+      return true;
+    }
+    return false;
+  }
+
+  remember(fresh) {
+    const old = this.store.tracks.get(fresh.key);
+    if (old) for (const g of old.genres) if (!fresh.genres.includes(g)) fresh.genres.push(g);
+    if (old?.audio && !fresh.audio) { fresh.audio = old.audio; fresh.audioVersion = old.audioVersion; }
+    this.store.tracks.set(fresh.key, fresh);
+  }
+
+  remove(key) {
+    if (!this.store.clips.delete(key)) return;
+    this.store.backend.delClip(key).catch(() => {});
+  }
+
+  setOffset(key, offset) { const c = this.store.clips.get(key); if (c) c.bestOffsetSec = Math.max(0, offset); }
+
+  stats() { let bytes = 0; for (const c of this.store.clips.values()) bytes += c.bytes; return { count: this.store.clips.size, bytes }; }
+
+  evict(capBytes, unwanted, keep) {
+    const victims = chooseEvictions([...this.store.clips.values()].filter(c => !keep?.has(c.trackKey)), capBytes, unwanted);
+    for (const k of victims) this.remove(k);
+    return victims.length;
+  }
+}
+
+export const OVERSTOCK = 2.5;
+
+/** Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated/sunk. */
+export function wanted(t, models, s) {
+  if (t.source.startsWith('calib:')) return false;
+  if (t.genres.some(g => s.hatedGenres.includes(g)) || !langAllowed(t, s)) return false;
+  for (const m of models) {
+    if (m.seen.has(t.key) || m.rejected.has(t.key)) return false;
+    if (t.genres.some(g => m.sunk(g))) return false;
+  }
+  return true;
+}
+
+export class Prefetcher {
+  constructor(store, discovery, cache, signals) {
+    this.store = store; this.discovery = discovery; this.cache = cache; this.signals = signals;
+    this.activeProfiles = []; this.status = 'idle'; this.lastError = null;
+    this.protected = () => new Set();
+    this.passing = null; this.rng = Math.random;
+  }
+
+  context() {
+    const ids = this.activeProfiles.length ? this.activeProfiles : [this.store.profiles[0].id];
+    return { ids, models: ids.map(id => this.store.model(id)), s: this.store.profile(ids[0]).settings };
+  }
+
+  target() {
+    const p = this.store.profile(this.activeProfiles[0] ?? this.store.profiles[0].id);
+    return Math.max(40, Math.ceil(sessionSize(p.settings, p.avgDecisionMs) * OVERSTOCK));
+  }
+
+  readyTracks() {
+    const { models, s } = this.context(), out = [];
+    for (const k of this.store.clips.keys()) { const t = this.store.tracks.get(k); if (t && wanted(t, models, s)) out.push(t); }
+    return out;
+  }
+
+  /** Cached clips without a current sound fingerprint: the ones about to be sampled first. */
+  analysisTodo(n) {
+    const needs = t => t.audio == null || t.audioVersion !== AUDIO_VERSION;
+    const ready = this.readyTracks().filter(needs);
+    if (ready.length >= n) return ready.slice(0, n);
+    const r = new Set(ready.map(t => t.key)), others = [];
+    for (const k of this.store.clips.keys()) {
+      if (others.length >= n - ready.length) break;
+      const t = this.store.tracks.get(k);
+      if (t && needs(t) && !r.has(k)) others.push(t);
+    }
+    return [...ready, ...others];
+  }
+
+  /** Background loop: a pass now, then every 2 minutes or when kicked. */
+  start() {
+    if (this._started) return;
+    this._started = true;
+    const loop = async () => {
+      try { await this.runPass(null); this.lastError = null; }
+      catch (e) { this.lastError = e.message ?? String(e); this.store.log('log', { level: 'Warning', msg: `Prefetch pass failed: ${this.lastError}` }); }
+      this._timer = setTimeout(loop, 120_000);
+      this._wake = () => { clearTimeout(this._timer); this._wake = null; loop(); };
+    };
+    loop();
+  }
+  kick() { this._wake?.(); }
+
+  /** One stocking pass. minReady lets a session ask for "just enough to start" quickly. Passes never overlap. */
+  async runPass(minReady) {
+    while (this.passing) await this.passing.catch(() => {});
+    this.passing = this.#pass(minReady);
+    try { await this.passing; } finally { this.passing = null; }
+  }
+
+  async #pass(minReady) {
+    const { ids, models, s } = this.context();
+    this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s); }, this.protected());
+    const target = minReady ?? this.target();
+    let ready = this.readyTracks().length;
+    if (ready >= target) { this.status = `ready (${ready} clips)`; return; }
+    const need = target - ready;
+    const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s));
+    let pool = uncached();
+    for (let i = 0; i < 3 && pool.length < need * 2; i++) {
+      this.status = 'discovering music';
+      if (await this.discovery.expand(models, s) === 0 && i > 0) break;
+      pool = uncached();
+    }
+    this.status = `caching ${need} clips`;
+    const want = Math.min(pool.length, Math.trunc(need * 1.3));
+    // Stock what the taste map finds promising *or* uncertain (upper confidence bound): good samples and good probes.
+    const taste = new TasteService(this.store), gps = ids.map(p => taste.build(p, Mood.Any)), perArtist = new Map();
+    const picks = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)))
+      .map(t => { const j = joint(gps.map(g => g.predict(taste.itemOf(t)))); return { t, v: j.mu + 0.8 * j.sd + 0.05 * this.rng() }; })
+      .sort((a, b) => b.v - a.v)
+      .filter(x => { const k = artistKey(x.t), n = (perArtist.get(k) ?? 0) + 1; perArtist.set(k, n); return n <= 2; })
+      .slice(0, want).map(x => x.t);
+    let got = 0, next = 0;
+    const worker = async () => {
+      while (next < picks.length && got < need) {
+        const t = picks[next++];
+        try { if (await this.cache.ensure(t, s.country)) got++; } catch { /* next one */ }
+        this.status = `caching clips (${this.readyTracks().length} ready)`;
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    await this.enrichContext(models);
+    this.pruneCatalog(models);
+    this.store.saveSoon(200);
+    this.status = `ready (${this.readyTracks().length} clips)`;
+  }
+
+  async enrichContext(models) {
+    if (!this.signals?.enabled) return;
+    this.status = 'learning which artists go together';
+    const fav = models.flatMap(m => m.topArtists(Mood.Any, 8).map(a => ({ key: a.artistKey, id: m.artistIds[a.artistKey] ?? 'am:' + a.artistKey, name: m.artistNames[a.artistKey] ?? a.artistKey })));
+    const upcoming = this.readyTracks().map(t => ({ key: artistKey(t), id: t.artistId, name: t.artist }));
+    try { await this.signals.enrich([...fav, ...upcoming], 25); } catch (e) { this.lastError = e.message; }
+  }
+
+  /** Keeps the track list bounded: drop uncached, unseen tracks past 20k. */
+  pruneCatalog(models) {
+    const st = this.store;
+    if (st.tracks.size <= 20_000) return;
+    const keep = new Set(st.runs.flatMap(r => r.playlist.map(p => p.track.key)));
+    for (const k of [...st.tracks.keys()])
+      if (st.tracks.size > 15_000 && !st.clips.has(k) && !keep.has(k) && !models.some(m => m.seen.has(k))) st.tracks.delete(k);
+  }
+}

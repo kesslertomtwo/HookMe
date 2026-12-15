@@ -1,0 +1,274 @@
+// Data model and Beta-belief preference model: port of Models.cs, Preference.cs, Selector.cs (scoring, session size)
+// and Convergence.cs. Tracks are plain JSON objects (camelCase of the C# Track); sets become arrays when stored.
+import { detect, allowed, UNKNOWN } from './lang.js';
+
+export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+export const VERSION = '1.0-web';
+
+/** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
+export function norm(s) {
+  if (!s) return '';
+  s = s.toLowerCase();
+  for (const cut of [' (', ' [', ' feat', ' ft.', ' - ']) { const i = s.indexOf(cut); if (i > 0) s = s.slice(0, i); }
+  return [...s].filter(c => /[\p{L}\p{N}]/u.test(c)).join('');
+}
+
+// ---------- track helpers ----------
+const langCache = new Map();
+export const artistKey = t => norm(t.artist) || t.artistId || '';
+export function language(t) {
+  const k = `${t.title}\u0001${t.album ?? ''}`;
+  let l = langCache.get(k);
+  if (l === undefined) { l = detect(t.title, t.album); if (langCache.size > 50000) langCache.clear(); langCache.set(k, l); }
+  return l;
+}
+/** 0 = obscure, 1 = superstar. Log-scaled so the long tail is usable. */
+export const popularity = t => !(t.rank > 0) ? 0.5 : clamp(Math.log10(t.rank + 1) / 6, 0, 1);
+export const langAllowed = (t, s) => allowed(language(t), s);
+
+export function newTrack(o) {
+  return {
+    key: o.key, title: o.title ?? '', artist: o.artist ?? '', artistId: o.artistId ?? '', album: o.album ?? '',
+    isrc: o.isrc ?? null, previewUrl: o.previewUrl ?? null, rank: o.rank ?? 0, year: o.year ?? null,
+    genres: [...new Set(o.genres ?? [])], source: o.source ?? '', seedArtist: o.seedArtist ?? null,
+    audio: o.audio ?? null, audioVersion: o.audioVersion ?? 0,
+  };
+}
+
+export const Mood = { Any: 'Any', LowDark: 'LowDark', LowBright: 'LowBright', HighDark: 'HighDark', HighBright: 'HighBright' };
+export const MOODS = Object.values(Mood);
+export const VOTES = ['Love', 'Keep', 'NotThis', 'KillGenre', 'Skip', 'Hooked'];
+export const isPositive = v => v === 'Love' || v === 'Keep' || v === 'Hooked';
+
+export function defaultSettings() {
+  return {
+    sampleSeconds: 4, budgetMinutes: 2.5, playlistLength: 30, adventure: 0.35, popularity: 0.5, range: 0.5,
+    blind: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
+    country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250,
+  };
+}
+
+/** Same clamps as PUT /api/profiles/{id}/settings in Program.cs. */
+export function cleanSettings(s, knownLangs) {
+  const d = defaultSettings();
+  s = { ...d, ...s };
+  s.sampleSeconds = clamp(+s.sampleSeconds || d.sampleSeconds, 2, 10);
+  s.budgetMinutes = clamp(+s.budgetMinutes || d.budgetMinutes, 1, 20);
+  s.playlistLength = clamp(Math.round(+s.playlistLength || d.playlistLength), 5, 100);
+  for (const k of ['adventure', 'popularity', 'range']) s[k] = clamp(Number.isFinite(+s[k]) ? +s[k] : d[k], 0, 1);
+  s.cacheCapMb = clamp(+s.cacheCapMb || d.cacheCapMb, 50, 5000);
+  s.hatedGenres = [...new Set((s.hatedGenres ?? []).map(Number))];
+  s.lovedGenres = [...new Set((s.lovedGenres ?? []).map(Number))].filter(g => !s.hatedGenres.includes(g));
+  s.country = typeof s.country === 'string' && /^[a-z]{2}$/i.test(s.country) ? s.country.toUpperCase() : 'US';
+  s.languages = [...new Set((s.languages ?? []).filter(l => knownLangs.includes(l)))];
+  s.algorithm = 'taste';   // the web app ships the taste map only; "classic" stays in the lab
+  s.blind = !!s.blind; s.compareHookFinders = !!s.compareHookFinders; s.allowUnknownLanguage = !!s.allowUnknownLanguage;
+  return s;
+}
+
+/** How many samples fit the time budget, given how fast this person usually decides. */
+export function sessionSize(s, avgDecisionMs) {
+  const per = Math.max(s.sampleSeconds, avgDecisionMs / 1000) + 0.6;
+  return clamp(Math.floor(s.budgetMinutes * 60 / per), 8, 120);
+}
+
+// ---------- preference model (Beta beliefs per feature) ----------
+export const GLOBAL = '*';
+export const popBucket = p => clamp(Math.trunc(p * 5), 0, 4);
+
+export function features(t) {
+  const f = t.genres.map(g => `g:${g}`);
+  const ak = artistKey(t);
+  if (ak) f.push(`a:${ak}`);
+  f.push(`p:${popBucket(popularity(t))}`);
+  if (t.year != null) f.push(`e:${Math.trunc(t.year / 10) * 10}`);
+  const l = language(t);
+  if (l !== UNKNOWN) f.push(`l:${l}`);
+  return f;
+}
+
+/** Fast answers carry more weight: a thumbs-up a quarter of the way into the clip is a gut call. */
+export function reactionWeight(ms, sampleMs) {
+  if (ms <= 0 || sampleMs <= 0) return 1;
+  return clamp(1.5 - 0.6 * (ms / sampleMs), 0.6, 1.5);
+}
+
+/** (successes, failures) added to a feature for a vote. */
+export function delta(kind, v, w) {
+  if (v === 'Hooked') { const [s, f] = delta(kind, 'Love', w); return [s * 1.5, f * 1.5]; }
+  if (v === 'Love') return kind === 'g' ? [1.5 * w, 0] : kind === 'a' ? [2 * w, 0] : [w, 0];
+  if (v === 'Keep') return kind === 'g' || kind === 'a' ? [w, 0] : [0.5 * w, 0];
+  if (v === 'NotThis') return kind === 'g' ? [0.3 * w, 0] : kind === 'l' ? [0, 0.5 * w] : kind === 'a' ? [0, w] : [0, 0.3 * w];
+  if (v === 'KillGenre') return kind === 'l' ? [0, w] : kind === 'g' ? [0, 2.5 * w] : kind === 'a' ? [0, w] : [0, 0];
+  return [0, 0];
+}
+
+export const HOOK_NAMES = ['repeat', 'energy', 'lift', 'activity', 'bright'];
+export const hookDefaults = () => ({ repeat: 0.45, energy: 0.2, lift: 0.15, activity: 0.1, bright: 0.1 });
+
+/** Per-listener hook finder weights, learned from positive votes, plus an old-vs-new scoreboard. */
+export class HookTuning {
+  static LearningRate = 0.1; static MinWeight = 0.02;
+  constructor(o = {}) { this.weights = o.weights ?? hookDefaults(); this.baseline = o.baseline ?? 0.5; this.stats = o.stats ?? {}; }
+  static score(st) { return st.samples === 0 ? 0 : st.rewardSum / st.samples; }
+  static reward(v, ms, sampleMs, replays) {
+    const speed = ms <= 0 || sampleMs <= 0 ? 0.5 : clamp(1 - ms / sampleMs, 0, 1);
+    const r = v === 'Hooked' ? 1 : v === 'Love' ? 0.4 + 0.6 * speed : v === 'Keep' ? 0.2 + 0.5 * speed : null;
+    return r == null ? null : Math.min(1, r + 0.1 * replays);
+  }
+  record(play, v, ms, sampleMs) {
+    if (!play.picker || v === 'Skip') return;
+    const st = this.stats[play.picker] ??= { samples: 0, positives: 0, hooked: 0, replays: 0, rewardSum: 0 };
+    st.samples++; st.replays += play.replays ?? 0;
+    const r = HookTuning.reward(v, ms, sampleMs, play.replays ?? 0);
+    if (r == null) return;
+    st.positives++; st.rewardSum += r;
+    if (v === 'Hooked') st.hooked++;
+    if (play.picker !== 'v2' || !play.features || Object.keys(play.features).length === 0) return;
+    const adv = r - this.baseline;
+    this.baseline = 0.9 * this.baseline + 0.1 * r;
+    for (const k of HOOK_NAMES)
+      if (k in play.features) this.weights[k] = Math.max(HookTuning.MinWeight, (this.weights[k] ?? HookTuning.MinWeight) + HookTuning.LearningRate * adv * (play.features[k] - 0.5));
+    const sum = Object.values(this.weights).reduce((a, b) => a + b, 0);
+    for (const k of Object.keys(this.weights)) this.weights[k] /= sum;
+  }
+}
+
+/** Learned taste for one profile. Features g:/a:/p:/e:/l:, kept globally ("*") and per mood. */
+export class PreferenceModel {
+  constructor(o = {}) {
+    this.contexts = o.contexts ?? {};                       // ctx -> feature -> [a, b]
+    for (const k of ['rejected', 'loved', 'kept', 'seen', 'hookedTracks']) this[k] = new Set(o[k] ?? []);
+    this.hook = new HookTuning(o.hook);
+    this.artistNames = o.artistNames ?? {};
+    this.artistIds = o.artistIds ?? {};
+  }
+  toJSON() {
+    const o = { contexts: this.contexts, hook: this.hook, artistNames: this.artistNames, artistIds: this.artistIds };
+    for (const k of ['rejected', 'loved', 'kept', 'seen', 'hookedTracks']) o[k] = [...this[k]];
+    return o;
+  }
+  get(ctx, f, create = false) {
+    let d = this.contexts[ctx];
+    if (!d) { if (!create) return null; d = this.contexts[ctx] = {}; }
+    let st = d[f];
+    if (!st) { if (!create) return null; st = d[f] = [1, 1]; }
+    return st;
+  }
+  applyVote(t, vote, ms, sampleMs, mood) {
+    const w = reactionWeight(ms, sampleMs), ak = artistKey(t);
+    this.seen.add(t.key);
+    if (ak) {
+      this.artistNames[ak] = t.artist;
+      const known = this.artistIds[ak];
+      if (known == null || (known.startsWith('am:') && !t.artistId.startsWith('am:'))) this.artistIds[ak] = t.artistId;
+    }
+    switch (vote) {
+      case 'Hooked': this.hookedTracks.add(t.key); this.loved.add(t.key); this.kept.add(t.key); break;
+      case 'Love': this.loved.add(t.key); this.kept.add(t.key); break;
+      case 'Keep': this.kept.add(t.key); break;
+      case 'NotThis': case 'KillGenre': this.rejected.add(t.key); break;
+      case 'Skip': return;
+    }
+    for (const ctx of mood === Mood.Any ? [GLOBAL] : [GLOBAL, mood])
+      for (const f of features(t)) {
+        const [s, fl] = delta(f[0], vote, w), st = this.get(ctx, f, true);
+        st[0] += s; st[1] += fl;
+      }
+  }
+  applyDuel(winner, loser, mood) {
+    const wk = artistKey(winner), lk = artistKey(loser);
+    for (const ctx of mood === Mood.Any ? [GLOBAL] : [GLOBAL, mood]) {
+      this.get(ctx, `a:${wk}`, true)[0] += 0.5;
+      if (lk !== wk) this.get(ctx, `a:${lk}`, true)[1] += 0.25;
+    }
+  }
+  /** Global evidence counts half under a mood; the mood's own evidence counts fully. */
+  blended(mood, f) {
+    const g = this.get(GLOBAL, f), k = mood === Mood.Any ? 1 : 0.5;
+    let a = 1 + ((g?.[0] ?? 1) - 1) * k, b = 1 + ((g?.[1] ?? 1) - 1) * k;
+    if (mood !== Mood.Any) { const c = this.get(mood, f); if (c) { a += c[0] - 1; b += c[1] - 1; } }
+    return [a, b];
+  }
+  decay(factor = 0.97) {
+    for (const d of Object.values(this.contexts)) for (const st of Object.values(d)) { st[0] = 1 + (st[0] - 1) * factor; st[1] = 1 + (st[1] - 1) * factor; }
+  }
+  genreMean(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a / (a + b); }
+  /** Liked artists by key, strongest first: [{artistKey, mean, evidence}]. */
+  topArtists(mood, n) {
+    const ids = new Set();
+    for (const d of Object.values(this.contexts)) for (const k of Object.keys(d)) if (k.startsWith('a:')) ids.add(k);
+    return [...ids].map(f => { const [a, b] = this.blended(mood, f); return { artistKey: f.slice(2), mean: a / (a + b), evidence: a + b - 2 }; })
+      .filter(x => x.mean > 0.6).sort((x, y) => y.mean * Math.log(2 + y.evidence) - x.mean * Math.log(2 + x.evidence)).slice(0, n);
+  }
+  /** Genre clearly sunk (cache evicts it): mean < .25 with evidence >= 3. */
+  sunk(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a + b - 2 >= 3 && a / (a + b) < 0.25; }
+}
+
+/** Taste similarity of two listeners in [0,1]: cosine of genre/artist/language leanings over shared features. */
+export function similarity(a, b) {
+  const lean = m => {
+    const d = m.contexts[GLOBAL], r = new Map();
+    if (d) for (const [k, [x, y]] of Object.entries(d)) if ('gal'.includes(k[0]) && x + y - 2 >= 1) r.set(k, x / (x + y) - 0.5);
+    return r;
+  };
+  const fa = lean(a), fb = lean(b), shared = [...fa.keys()].filter(k => fb.has(k));
+  if (shared.length === 0) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (const k of shared) { dot += fa.get(k) * fb.get(k); na += fa.get(k) ** 2; nb += fb.get(k) ** 2; }
+  if (na === 0 || nb === 0) return 0;
+  return Math.max(0, dot / Math.sqrt(na * nb)) * shared.length / (shared.length + 5);
+}
+
+/** Selector.Score with sampled=false: belief means. Used for crowd-slot vetoes and playoff pairs. */
+export function beliefScore(t, models, mood, s) {
+  if (t.genres.some(g => s.hatedGenres.includes(g)) || !langAllowed(t, s)) return 0;
+  const per = models.map(m => scoreOne(t, m, mood, s));
+  return per.length === 1 ? per[0] : 0.75 * Math.min(...per) + 0.25 * per.reduce((a, b) => a + b, 0) / per.length;
+}
+function scoreOne(t, m, mood, s) {
+  if (m.rejected.has(t.key)) return 0;
+  const lerp = (a, b, x) => a + (b - a) * clamp(x, 0, 1);
+  const k = lerp(1, 0.3, s.adventure), unknownMean = lerp(0.38, 0.62, s.adventure);
+  const value = f => {
+    let [a, b] = m.blended(mood, f);
+    if (f.startsWith('g:') && s.lovedGenres.includes(+f.slice(2))) a += 3;
+    if (a + b - 2 < 0.01) return unknownMean;
+    a = 1 + (a - 1) * k; b = 1 + (b - 1) * k;
+    return a / (a + b);
+  };
+  let sum = 0, wsum = 0;
+  const gv = t.genres.length === 0 ? unknownMean : t.genres.reduce((acc, g) => acc + value(`g:${g}`), 0) / t.genres.length;
+  sum += 0.35 * gv; wsum += 0.35;
+  for (const f of features(t)) {
+    if (f[0] === 'g') continue;
+    const w = f[0] === 'a' ? 0.35 : f[0] === 'l' ? 0.15 : 0.1;
+    sum += w * value(f); wsum += w;
+  }
+  return 0.75 * (sum / wsum) + 0.25 * (1 - Math.abs(popularity(t) - s.popularity));
+}
+
+// ---------- convergence (two listeners) ----------
+export const pairKey = (a, b) => a < b ? `${a}|${b}` : `${b}|${a}`;
+const positive = v => isPositive(v) ? true : v === 'NotThis' || v === 'KillGenre' ? false : null;
+const round3 = x => Math.round(x * 1000) / 1000;
+
+export function converge(votes, a, b, sim, previous) {
+  let agree = 0, disagree = 0, both = 0, samples = 0;
+  const by = new Map();
+  for (const v of votes) { if (!by.has(v.trackKey)) by.set(v.trackKey, []); by.get(v.trackKey).push(v); }
+  for (const g of by.values()) {
+    const va = g.findLast(v => v.profileId === a), vb = g.findLast(v => v.profileId === b);
+    if (!va || !vb) continue;
+    samples++;
+    const pa = positive(va.vote), pb = positive(vb.vote);
+    if (pa == null || pb == null) continue;
+    if (pa === pb) agree++; else disagree++;
+    if (pa && pb) both++;
+  }
+  const agreement = agree + disagree === 0 ? 0.5 : agree / (agree + disagree);
+  return { samples, agree, disagree, bothLiked: both, agreement: round3(agreement), similarity: round3(sim),
+    compatibility: Math.round(100 * (0.6 * agreement + 0.4 * clamp(sim, 0, 1))), previous: previous ?? null, overlap: null, sharedFound: null };
+}
+export const withOverlap = (v, overlap, shared) => ({ ...v, overlap: round3(overlap), sharedFound: shared,
+  compatibility: Math.round(100 * (0.5 * v.agreement + 0.5 * clamp(overlap, 0, 1))) });
