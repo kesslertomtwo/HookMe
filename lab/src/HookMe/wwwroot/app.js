@@ -1,0 +1,686 @@
+import { pickWindow, pickHook, mixdown, describeClip, DESCRIPTOR_VERSION } from './window.js';
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body && JSON.stringify(opts.body) });
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
+
+const MOODS = [
+  ['Any', 'Anything', 'no mood'], ['HighBright', 'Up', 'energetic, happy'], ['HighDark', 'Intense', 'energetic, dark'],
+  ['LowBright', 'Easy', 'calm, warm'], ['LowDark', 'Moody', 'calm, dark'],
+];
+const VOTES = [['Love', '↑', 'W', 'Love it'], ['Keep', '→', 'D', 'Keep'], ['NotThis', '←', 'A', 'Not this one'], ['KillGenre', '↓', 'S', 'Not this genre']];
+const KEYMAP = { ArrowUp: [0, 'Love'], ArrowRight: [0, 'Keep'], ArrowLeft: [0, 'NotThis'], ArrowDown: [0, 'KillGenre'], h: [0, 'Hooked'],
+                 w: [1, 'Love'], d: [1, 'Keep'], a: [1, 'NotThis'], s: [1, 'KillGenre'], e: [1, 'Hooked'] };
+
+let state, genres = [], settings, mood = 'Any', saveTimer;
+
+// ---------- diagnostics: browser errors and audio stalls go into the trace that "Export diagnostics" sends ----------
+const clog = (kind, msg, ms, key) => fetch('/api/clientlog', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ kind, msg: String(msg ?? '').slice(0, 500), ms, key }) }).catch(() => {});
+addEventListener('error', e => clog('error', `${e.message} @ ${(e.filename || '').split('/').pop()}:${e.lineno}`));
+addEventListener('unhandledrejection', e => clog('error', `unhandled: ${e.reason?.message ?? e.reason}`));
+const FEEDBACK = ['Bangers', 'Good mix', 'Too samey', 'Too random', 'Locked onto my first like', 'Wrong part of the song',
+                  'Too many duds', 'Wrong language', 'Too mainstream', 'Too obscure', 'Slow / waiting', 'Playlist missed my likes'];
+const touch = matchMedia('(pointer: coarse)').matches;
+const buzz = ms => { try { navigator.vibrate?.(ms); } catch {} };
+
+// ---------- setup ----------
+function show(id) {
+  document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
+  if (id === 'history') loadHistory();
+  if (id === 'join') renderJoin();
+}
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dataset.go));
+
+const profile = id => state.profiles.find(p => p.id === id);
+const p1 = () => $('#p1').value;
+let mode = 'solo';   // solo | converge (two phones) | duo (two people, one device)
+const players = () => mode === 'duo' && $('#p2').value && $('#p2').value !== p1() ? [p1(), $('#p2').value] : [p1()];
+const MODE_HELP = {
+  solo: '',
+  converge: 'You start; your friend opens HookMe on their phone → Join a friend → types the code. Music plays on this phone.',
+  duo: 'Both of you on this device: you use the arrows, they use W A S D.',
+};
+
+async function refreshState() {
+  state = await api('/api/state');
+  const c = state.cache;
+  $('#cacheLine').textContent = `${state.demo ? 'DEMO catalog · ' : ''}${c.ready} clips ready (aim ${c.target}) · ${c.status}${c.error ? ' · last error: ' + c.error : ''}`;
+  if ($('#p1')?.value) hookLine();
+}
+
+function renderProfiles() {
+  const opts = state.profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const keep1 = $('#p1').value, keep2 = $('#p2').value;
+  $('#p1').innerHTML = opts; $('#p2').innerHTML = opts;
+  if (keep1) $('#p1').value = keep1;
+  if (keep2) $('#p2').value = keep2; else if (state.profiles[1]) $('#p2').value = state.profiles[1].id;
+  settings = structuredClone(profile(p1()).settings);
+}
+
+function renderMoods() {
+  $('#moods').innerHTML = MOODS.map(([id, name, sub]) =>
+    `<button class="mood" data-m="${id}" aria-pressed="${id === mood}">${name}<small>${sub}</small></button>`).join('');
+  $('#moods').querySelectorAll('.mood').forEach(b => b.onclick = () => { mood = b.dataset.m; renderMoods(); });
+}
+
+const SLIDERS = [
+  ['adventure', 'Familiar', 'Adventurous', 'How far from what you already like'],
+  ['popularity', 'Indie', 'Superstar', 'How famous the artists are'],
+  ['range', 'One lane', 'All over the map', 'How many genres in one run'],
+];
+function renderSettings() {
+  $('#sliders').innerHTML = SLIDERS.map(([k, lo, hi, help]) => `
+    <div class="slider"><div class="name">${help}</div>
+      <input type="range" min="0" max="1" step="0.05" id="s-${k}" value="${settings[k]}" aria-label="${help}">
+      <div class="ends"><span>${lo}</span><span>${hi}</span></div></div>`).join('');
+  $('#timing').innerHTML = [
+    ['budgetMinutes', 'Listening time', 1, 15, 0.5, v => `${v} min`],
+    ['sampleSeconds', 'Sample length', 2, 8, 0.5, v => `${v} s`],
+    ['playlistLength', 'Playlist length', 10, 80, 5, v => `${v} songs`],
+  ].map(([k, label, min, max, step, fmt]) => `
+    <div class="slider"><div class="name">${label}: <span id="v-${k}">${fmt(settings[k])}</span></div>
+      <input type="range" min="${min}" max="${max}" step="${step}" id="s-${k}" value="${settings[k]}" aria-label="${label}"></div>`).join('');
+  const fmts = { budgetMinutes: v => `${v} min`, sampleSeconds: v => `${v} s`, playlistLength: v => `${v} songs` };
+  document.querySelectorAll('input[type=range]').forEach(r => r.oninput = () => {
+    const k = r.id.slice(2);
+    settings[k] = +r.value;
+    if (fmts[k]) $(`#v-${k}`).textContent = fmts[k](r.value);
+    planLine(); saveSoon();
+  });
+  $('#blind').checked = settings.blind;
+  $('#blind').onchange = () => { settings.blind = $('#blind').checked; saveSoon(); };
+  $('#compare').checked = settings.compareHookFinders;
+  $('#compare').onchange = () => { settings.compareHookFinders = $('#compare').checked; saveSoon(); };
+  renderGenres(); renderRegion(); planLine();
+}
+
+const REGIONS = [['US', 'United States'], ['CA', 'Canada'], ['GB', 'United Kingdom'], ['IE', 'Ireland'], ['AU', 'Australia'],
+  ['NZ', 'New Zealand'], ['CR', 'Costa Rica'], ['MX', 'Mexico'], ['CO', 'Colombia'], ['AR', 'Argentina'], ['ES', 'Spain'],
+  ['BR', 'Brazil'], ['PT', 'Portugal'], ['FR', 'France'], ['DE', 'Germany'], ['IT', 'Italy'], ['NL', 'Netherlands'],
+  ['SE', 'Sweden'], ['JP', 'Japan'], ['KR', 'South Korea'], ['IN', 'India'], ['ZA', 'South Africa'], ['NG', 'Nigeria']];
+function renderRegion() {
+  const list = REGIONS.some(r => r[0] === settings.country) ? REGIONS : [[settings.country, settings.country], ...REGIONS];
+  $('#country').innerHTML = list.map(([c, n]) => `<option value="${c}">${esc(n)}</option>`).join('');
+  $('#country').value = settings.country;
+  $('#country').onchange = () => { settings.country = $('#country').value; saveSoon(); };
+  $('#langs').innerHTML = (state.languages || []).map(l =>
+    `<button class="chip" data-l="${esc(l.code)}" aria-pressed="${settings.languages.includes(l.code)}">${esc(l.name)}</button>`).join('');
+  $('#langs').querySelectorAll('.chip').forEach(b => b.onclick = () => {
+    const c = b.dataset.l;
+    settings.languages = settings.languages.includes(c) ? settings.languages.filter(x => x !== c) : [...settings.languages, c];
+    renderRegion(); saveSoon();
+  });
+  $('#unknownLang').checked = settings.allowUnknownLanguage;
+  $('#unknownLang').disabled = settings.languages.length === 0;
+  $('#unknownLang').onchange = () => { settings.allowUnknownLanguage = $('#unknownLang').checked; saveSoon(); };
+}
+
+function renderGenres() {
+  const st = g => settings.lovedGenres.includes(g) ? 'love' : settings.hatedGenres.includes(g) ? 'hate' : 'none';
+  $('#genres').innerHTML = genres.map(g => `<button class="chip" data-g="${g.id}" data-s="${st(g.id)}">${esc(g.name)}</button>`).join('')
+    || '<span class="muted">Genres load once the catalog answers.</span>';
+  $('#genres').querySelectorAll('.chip').forEach(b => b.onclick = () => {
+    const id = +b.dataset.g, s = b.dataset.s;
+    settings.lovedGenres = settings.lovedGenres.filter(x => x !== id);
+    settings.hatedGenres = settings.hatedGenres.filter(x => x !== id);
+    if (s === 'none') settings.lovedGenres.push(id); else if (s === 'love') settings.hatedGenres.push(id);
+    renderGenres(); saveSoon();
+  });
+}
+
+// Mirrors Selector.SessionSize on the server.
+function planned() {
+  const p = profile(p1());
+  const per = Math.max(settings.sampleSeconds, p.avgDecisionMs / 1000) + 0.6;
+  return Math.min(120, Math.max(8, Math.floor(settings.budgetMinutes * 60 / per)));
+}
+function planLine() { $('#plan').textContent = `≈ ${planned()} samples in ${settings.budgetMinutes} min`; hookLine(); }
+
+// Old vs new hook finder, from this listener's votes (score = average "landed" per sample).
+function hookLine() {
+  const hf = state.hookFinder?.[p1()], s = hf?.stats || {}, v1 = s.v1, v2 = s.v2;
+  const el = $('#hookStats');
+  if (!el) return;
+  if (!v1 && !v2) { el.textContent = 'Hook finder: no data yet. Your fast likes and "hooked me" votes teach it.'; return; }
+  const f = x => x ? `${(x.score * 100).toFixed(0)} (${x.samples} samples)` : '–';
+  el.textContent = `Hook finder score, new ${f(v2)} vs old ${f(v1)}` + (s.crowd ? ` · similar listeners' hooks ${f(s.crowd)}` : '');
+}
+
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const p = await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });
+    Object.assign(profile(p1()), p);
+  }, 400);
+}
+
+$('#p1').onchange = () => { settings = structuredClone(profile(p1()).settings); renderSettings(); };
+$('#modeSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  mode = b.dataset.mode;
+  $('#modeSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  $('#p2row').hidden = mode !== 'duo';
+  $('#modeHelp').textContent = MODE_HELP[mode];
+});
+$('#addProfile').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('#newName').value.trim();
+  if (!name) return;
+  await api('/api/profiles', { method: 'POST', body: { name } });
+  $('#newName').value = '';
+  await refreshState(); renderProfiles();
+};
+
+// ---------- audio ----------
+let ctx;
+const audio = () => (ctx ??= new AudioContext());
+let current = null;
+
+async function loadSample(item) {
+  const buf = await (await fetch(item.clipUrl)).arrayBuffer();
+  const decoded = await audio().decodeAudioData(buf);
+  // Which window to play: where a similar listener got hooked > a window already chosen for this clip >
+  // the new hook finder or (for half the samples while comparing) the old loudness picker.
+  let offset = item.offset, picker = 'cached', features = null;
+  if (item.hookOffset != null) { offset = item.hookOffset; picker = 'crowd'; }
+  else if (offset == null) {
+    const chans = [...Array(decoded.numberOfChannels)].map((_, i) => decoded.getChannelData(i));
+    const mono = mixdown(chans), randomness = 0.2 + 0.4 * settings.adventure;
+    picker = session?.compareHookFinders && Math.random() < 0.5 ? 'v1' : 'v2';
+    if (picker === 'v1') offset = pickWindow(mono, decoded.sampleRate, settings.sampleSeconds, { randomness });
+    else ({ offset, features } = pickHook(mono, decoded.sampleRate, settings.sampleSeconds, { randomness, weights: session?.hookWeights }));
+    api('/api/clip-offset', { method: 'POST', body: { key: item.key, offset } }).catch(() => {});
+  }
+  offset = Math.min(offset, Math.max(0, decoded.duration - settings.sampleSeconds));
+  if (item.needsAudio) postFingerprint(item.key, decoded);
+  return { ...item, buffer: decoded, offset, picker, features };
+}
+
+function play(sample, seconds = settings.sampleSeconds) {
+  stop();
+  const a = audio(), src = a.createBufferSource(), gain = a.createGain(), t = a.currentTime, fade = 0.06;
+  src.buffer = sample.buffer;
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(1, t + fade);
+  gain.gain.setValueAtTime(1, t + seconds - fade);
+  gain.gain.linearRampToValueAtTime(0, t + seconds);
+  src.connect(gain).connect(a.destination);
+  src.start(t, sample.offset, seconds);
+  current = { src, gain };
+  return new Promise(res => src.onended = res);
+}
+function stop() {
+  if (!current) return;
+  const { src, gain } = current, t = audio().currentTime;
+  try { gain.gain.cancelScheduledValues(t); gain.gain.setValueAtTime(gain.gain.value, t); gain.gain.linearRampToValueAtTime(0, t + 0.05); src.stop(t + 0.06); } catch {}
+  current = null;
+}
+
+// ---------- fingerprint check (calibration) ----------
+const pct = x => `${Math.round(x * 100)}%`;
+async function renderCalibration() {
+  const c = await api('/api/calibration').catch(() => null);
+  if (!c) return;
+  const r = c.result;
+  $('#calBtn').disabled = c.running;
+  $('#calBtn').textContent = c.running ? 'Running…' : r ? 'Run it again' : 'Run the check';
+  $('#calStatus').textContent = c.running ? c.status : r
+    ? `Last check (${r.tracks} songs, ${r.playlists} playlists): same-playlist songs sound closer ${pct(r.aucWeighted)} of the time ` +
+      `(50% = no signal; genre labels alone: ${pct(r.aucGenre)}). Most telling: ${r.telling.join(', ')}. Sound trust set to ${pct(r.audioTrust)}.`
+    : (c.status !== 'idle' ? c.status : 'Not run yet.');
+}
+$('#calBtn').onclick = async () => { await api('/api/calibration/start', { method: 'POST' }); renderCalibration(); };
+setInterval(() => { if (!$('#setup').hidden) renderCalibration(); }, 4000);
+
+// ---------- sound fingerprints (taste map) ----------
+function postFingerprint(key, decoded) {
+  const chans = [...Array(decoded.numberOfChannels)].map((_, i) => decoded.getChannelData(i));
+  const vector = Array.from(describeClip(mixdown(chans), decoded.sampleRate));
+  return api('/api/analysis', { method: 'POST', body: { key, version: DESCRIPTOR_VERSION, vector } }).catch(() => {});
+}
+// Background: fingerprint cached clips while the app is idle, so the taste map can compare songs by sound.
+async function analysisLoop() {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  while (true) {
+    const busy = document.hidden || (session && !finishing && !$('#play').hidden && queue.length < 2) || remote;
+    if (busy) { await sleep(2000); continue; }
+    const todo = await api('/api/analysis/todo?count=4').catch(() => []);
+    if (!todo.length) { await sleep(15000); continue; }
+    for (const t of todo) {
+      try {
+        const buf = await (await fetch(t.clipUrl)).arrayBuffer();
+        // An offline context decodes without needing a user gesture, resampled to 22 kHz (enough for the fingerprint).
+        await postFingerprint(t.key, await new OfflineAudioContext(1, 22050, 22050).decodeAudioData(buf));
+      } catch { /* clip evicted or undecodable: skip */ }
+      await sleep(60);
+    }
+  }
+}
+
+// ---------- session ----------
+let session, queue = [], loading = 0, done = 0, finishing = false;
+
+async function topUp() {
+  while (!finishing && queue.length + loading < 4 && done + queue.length + loading < session.planned) {
+    loading++;
+    try {
+      const items = await api(`/api/session/${session.id}/next?count=2`);
+      if (!items.length) { console.warn('server returned no samples', done, queue.length, loading); session.planned = done + queue.length + loading - 1; break; }
+      for (const it of items) queue.push(loadSample(it).catch(e => {
+        clog('error', `clip failed: ${e?.message ?? e}`, null, it.key);
+        api(`/api/session/${session.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {});
+        return null;
+      }));
+    } finally { loading--; }
+  }
+}
+
+$('#startBtn').onclick = async () => {
+  audio().resume();
+  $('#setupMsg').hidden = true;
+  $('#startBtn').disabled = true; $('#startBtn').textContent = 'Warming up…';
+  try {
+    clearTimeout(saveTimer);
+    await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });
+    const converge = mode === 'converge';
+    const s = await api('/api/session', { method: 'POST', body: { profileIds: players(), mood, converge } });
+    session = { ...s, players: players(), converge };
+    queue = []; done = 0; finishing = false;
+    renderVoteRows();
+    $('#matchLine').hidden = true;
+    show('play');
+    $('#playHint').textContent = 'First run fetches music before it can start; later runs begin instantly from the cache.';
+    topUp();
+    if (converge) { await waitForPartner(); startHostPoll(); }
+    else $('#joinBanner').hidden = true;
+    loop();
+  } catch (e) { alertBox(e.message); }
+  finally { $('#startBtn').disabled = false; $('#startBtn').textContent = 'Start listening'; }
+};
+
+function renderVoteRows() {
+  const local = session.converge ? session.players.slice(0, 1) : session.players;   // the partner votes on their own phone
+  $('#voteRows').innerHTML = local.map((pid, i) => `
+    <div class="votes" data-p="${i}">
+      ${local.length > 1 ? `<div class="who">${esc(profile(pid).name)}</div>` : ''}
+      <button data-v="Hooked" class="hook"><kbd>${touch ? '2×' : i ? 'E' : 'H'}</kbd>Hooked me</button>
+      ${VOTES.map(([v, k1, k2, label]) => `<button data-v="${v}"><kbd>${i ? k2 : k1}</kbd>${label}</button>`).join('')}
+    </div>`).join('');
+  $('#voteRows').querySelectorAll('.votes').forEach(row =>
+    row.querySelectorAll('button').forEach(b => b.onclick = () => castVote(+row.dataset.p, b.dataset.v)));
+}
+
+let pending = null;   // { sample, started, votes: Map(playerIndex -> vote), resolve }
+function castVote(player, vote, fromPartnerPhone = false) {
+  if (!pending || pending.votes.has(player) || player >= session.players.length) return;
+  const ms = Math.round(performance.now() - pending.started);
+  pending.votes.set(player, vote);
+  if (fromPartnerPhone) {   // already recorded by their phone; just count it here
+    if (pending.votes.size === session.players.length) pending.resolve();
+    return;
+  }
+  if (vote === 'Hooked') buzz([30, 60, 30]); else if (vote !== 'Skip') buzz(25);
+  $(`.votes[data-p="${player}"] [data-v="${vote}"]`)?.classList.add('chosen');
+  const s = pending.sample;
+  api(`/api/session/${session.id}/vote`, { method: 'POST', body: {
+    key: s.key, profileId: session.players[player], vote, reactionMs: ms,
+    offset: s.offset, picker: s.picker, features: s.features, replays: pending.replays } }).catch(() => {});
+  if (pending.votes.size === session.players.length) pending.resolve();
+}
+
+async function loop() {
+  let waitFrom = performance.now();
+  while (!finishing && done < session.planned) {
+    topUp();
+    if (!queue.length) { await new Promise(r => setTimeout(r, 150)); if (!loading && !queue.length) break; continue; }
+    const sample = await queue.shift();
+    if (!sample) continue;
+    const waited = Math.round(performance.now() - waitFrom);
+    if (done === 0) clog('first', 'time to first sample', waited, sample.key);
+    else if (waited > 500) clog('stall', 'waited for next sample', waited, sample.key);
+    done++;            // counted as soon as it leaves the queue, so in-flight math stays exact
+    await judge(sample);
+    waitFrom = performance.now();
+    $('#progress').style.width = `${(100 * done / session.planned).toFixed(1)}%`;
+  }
+  if (done === 0 && !finishing) {
+    // Nothing qualified: say so instead of producing an empty playlist.
+    finishing = true;
+    show('setup');
+    $('#setupMsg').textContent = 'No music matched your settings. Loosen the language or genre filters (or allow unknown languages) and try again.';
+    $('#setupMsg').hidden = false;
+    return;
+  }
+  if (!finishing) await finish();
+}
+
+async function judge(sample) {
+  const pulse = $('#pulse');
+  pulse.className = 'pulse on';
+  $('#count').textContent = `${done}`;
+  $('#reveal').innerHTML = settings.blind ? '' : revealHtml(sample);
+  document.querySelectorAll('.votes button').forEach(b => b.classList.remove('chosen'));
+  const decided = new Promise(res => pending = { sample, started: performance.now(), votes: new Map(), resolve: res, replays: 0 });
+  play(sample);
+  if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
+  const timeout = new Promise(res => setTimeout(res, (settings.sampleSeconds + (session.converge ? 4 : 3)) * 1000));
+  await Promise.race([decided, timeout, new Promise(res => finishWaiter = res)]);
+  stop();
+  // Anyone who didn't vote in time counts as a skip (no signal).
+  session.players.forEach((pid, i) => { if (!pending.votes.has(i)) castVote(i, 'Skip'); });
+  const v = [...pending.votes.values()][0];
+  pulse.className = `pulse v-${v}`;
+  $('#reveal').innerHTML = revealHtml(sample);
+  pending = null;
+  await new Promise(r => setTimeout(r, settings.blind ? 650 : 250));
+}
+let finishWaiter = () => {};
+function replay() { if (!pending) return; pending.replays++; pending.started = performance.now(); play(pending.sample); }
+const revealHtml = s => `<b>${esc(s.title)}</b>${esc(s.artist)}${s.genres.length ? ' · ' + esc(s.genres.join(', ')) : ''}`;
+
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,select,textarea')) return;
+  if (!$('#play').hidden && pending) {
+    const k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
+    if (k && !(session.converge && k[0] > 0)) { e.preventDefault(); castVote(k[0], k[1]); }
+    else if (e.key === ' ') { e.preventDefault(); replay(); }
+    else if (e.key === 'Enter' || e.key === 'Escape') session.players.forEach((_, i) => castVote(i, 'Skip'));
+  } else if (!$('#playoff').hidden && duel) {
+    if (['ArrowLeft', 'a', 'A', '1'].includes(e.key)) duel.pick('a');
+    if (['ArrowRight', 'd', 'D', '2'].includes(e.key)) duel.pick('b');
+  }
+});
+
+// Swipes: up love, right keep, left not this one, down not this genre; tap the circle to replay.
+// In the playoff: swipe left = A, right = B.
+function onSwipe(el, handler) {
+  let start = null;
+  el.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') start = { x: e.clientX, y: e.clientY, t: performance.now(), target: e.target }; });
+  el.addEventListener('pointercancel', () => start = null);
+  el.addEventListener('pointerup', e => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y, dist = Math.hypot(dx, dy), t = start.target, start_t = start.t;
+    start = null;
+    if (dist < 12) { handler(performance.now() - start_t >= 450 ? 'hold' : 'tap', t); return; }
+    if (dist < 50) return;
+    handler(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'), t);
+  });
+}
+const SWIPE_VOTE = { up: 'Love', right: 'Keep', left: 'NotThis', down: 'KillGenre' };
+// On the circle: double-tap = hooked me, press and hold = replay.
+let lastTap = 0;
+onSwipe($('#play'), (dir, target) => {
+  if (!pending) return;
+  if (dir === 'hold') { if (target.closest('#pulse')) replay(); return; }
+  if (dir === 'tap') {
+    if (!target.closest('#pulse')) return;
+    const now = performance.now();
+    if (now - lastTap < 320) { lastTap = 0; castVote(0, 'Hooked'); } else lastTap = now;
+    return;
+  }
+  castVote(0, SWIPE_VOTE[dir]);
+});
+onSwipe($('#playoff'), dir => { if (duel && dir === 'left') duel.pick('a'); if (duel && dir === 'right') duel.pick('b'); });
+if (touch) {
+  document.querySelector('.go .keys').textContent = 'Swipe ↑ love · → keep · ← not this one · ↓ not this genre · double-tap the circle: hooked me · hold it: replay';
+  document.querySelector('#playoff .muted').textContent = "You'll hear A, then B. Swipe ← for A or → for B (or tap).";
+}
+
+$('#finishEarly').onclick = () => { finishing = true; finishWaiter(); finish(); };
+
+// ---------- converge: host side ----------
+let hostPoll = null;
+function showMatch(el, m) {
+  if (!m || !m.samples) { el.hidden = true; return; }
+  if (m.agree + m.disagree < 3) { el.textContent = 'Match: finding out…'; el.hidden = false; return; }
+  const up = m.previous != null ? ` (last time ${m.previous}%)` : '';
+  el.textContent = `Match ${m.compatibility}%${up} · ${m.bothLiked} you both liked`;
+  el.hidden = false;
+}
+async function waitForPartner() {
+  const banner = $('#joinBanner');
+  banner.innerHTML = `Your friend: HookMe → <i>Join a friend</i> → code<b>${esc(session.joinCode)}</b><button id="soloGo" class="link">Start without them</button>`;
+  banner.hidden = false;
+  let go = false;
+  $('#soloGo').onclick = () => go = true;
+  $('#count').textContent = '…';
+  while (!go && !finishing) {
+    const now = await api(`/api/session/${session.id}/now`).catch(() => null);
+    if (now && now.players.length === 2) {
+      session.players = now.players.map(p => p.id);
+      banner.textContent = `${now.players[1].name} joined. Here we go!`;
+      buzz([20, 40, 20]);
+      await new Promise(r => setTimeout(r, 900));
+      break;
+    }
+    await new Promise(r => setTimeout(r, 700));
+  }
+  banner.hidden = true;
+}
+function startHostPoll() {
+  clearInterval(hostPoll);
+  hostPoll = setInterval(async () => {
+    if (finishing) return clearInterval(hostPoll);
+    const now = await api(`/api/session/${session.id}/now`).catch(() => null);
+    if (!now) return;
+    if (now.players.length === 2) session.players = now.players.map(p => p.id);   // partner may join late
+    showMatch($('#matchLine'), now.match);
+    if (pending && now.key === pending.sample.key)
+      session.players.forEach((pid, i) => { if (i > 0 && now.votes[pid]) castVote(i, now.votes[pid], true); });
+  }, 300);
+}
+
+// ---------- converge: partner's phone ----------
+let remote = null;   // { id, me, key, started, voted, poll }
+async function renderJoin() {
+  await refreshState();
+  $('#joinWho').innerHTML = state.profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+}
+$('#joinAdd').onclick = async () => {
+  const name = $('#joinNewName').value.trim();
+  if (!name) return;
+  const p = await api('/api/profiles', { method: 'POST', body: { name } });
+  $('#joinNewName').value = '';
+  await renderJoin(); $('#joinWho').value = p.id;
+};
+$('#joinForm').onsubmit = async e => {
+  e.preventDefault();
+  $('#joinMsg').textContent = '';
+  try {
+    const j = await api('/api/join', { method: 'POST', body: { code: $('#joinCode').value.trim(), profileId: $('#joinWho').value } });
+    remote = { id: j.id, me: j.profileId, key: null, started: 0, voted: null };
+    $('#rWho').textContent = `You're ${profile(j.profileId)?.name ?? 'in'}`;
+    $('#rStatus').textContent = 'Joined! Waiting for the first song…';
+    show('remote');
+    buzz([20, 40, 20]);
+    remote.poll = setInterval(remoteTick, 250);
+  } catch (err) { $('#joinMsg').textContent = err.message; }
+};
+async function remoteTick() {
+  const now = await api(`/api/session/${remote.id}/now`).catch(() => null);
+  if (!now) return;
+  if (now.phase === 'done') {
+    clearInterval(remote.poll);
+    const r = await api(`/api/runs/${now.runId}`);
+    remote = null;
+    renderResult(r); show('result');
+    return;
+  }
+  showMatch($('#rMatch'), now.match);
+  if (now.key && now.key !== remote.key) {
+    remote.key = now.key; remote.started = performance.now(); remote.voted = now.votes[remote.me] ?? null;
+    $('#rCount').textContent = now.index;
+    $('#rPulse').className = 'pulse on';
+    $('#rStatus').textContent = 'Listen… then vote';
+    document.querySelectorAll('#rVotes button').forEach(b => b.classList.remove('chosen'));
+  }
+}
+function remoteVote(vote) {
+  if (!remote || !remote.key || remote.voted) return;
+  remote.voted = vote;
+  vote === 'Hooked' ? buzz([30, 60, 30]) : buzz(25);
+  $(`#rVotes [data-v="${vote}"]`)?.classList.add('chosen');
+  $('#rPulse').className = `pulse v-${vote}`;
+  $('#rStatus').textContent = 'Got it. Waiting for the next one…';
+  api(`/api/session/${remote.id}/vote`, { method: 'POST', body: { key: remote.key, profileId: remote.me, vote, reactionMs: Math.round(performance.now() - remote.started) } })
+    .catch(err => { remote.voted = null; $('#rStatus').textContent = err.message; });
+}
+$('#rVotes').querySelectorAll('button').forEach(b => b.onclick = () => remoteVote(b.dataset.v));
+let rLastTap = 0;
+onSwipe($('#remote'), (dir, target) => {
+  if (dir === 'hold') return;
+  if (dir === 'tap') {
+    if (!target.closest('#rPulse')) return;
+    const t = performance.now();
+    if (t - rLastTap < 320) { rLastTap = 0; remoteVote('Hooked'); } else rLastTap = t;
+    return;
+  }
+  remoteVote(SWIPE_VOTE[dir]);
+});
+document.addEventListener('keydown', e => {
+  if ($('#remote').hidden || e.target.matches('input,select,textarea')) return;
+  const v = { ArrowUp: 'Love', ArrowRight: 'Keep', ArrowLeft: 'NotThis', ArrowDown: 'KillGenre', h: 'Hooked', H: 'Hooked' }[e.key];
+  if (v) { e.preventDefault(); remoteVote(v); }
+});
+
+// ---------- playoff ----------
+let duel = null;
+async function finish() {
+  finishing = true;
+  stop();
+  clearInterval(hostPoll);
+  const pairs = await api(`/api/session/${session.id}/playoff`, { method: 'POST' }).catch(() => []);
+  if (pairs.length) await runPlayoff(pairs);
+  $('#playHint').textContent = 'Building your playlist…';
+  try {
+    const run = await api(`/api/session/${session.id}/finish`, { method: 'POST' });
+    renderResult(run);
+    show('result');
+  } catch (e) { alertBox(e.message); show('setup'); }
+  refreshState();
+}
+
+async function runPlayoff(pairs) {
+  show('playoff');
+  let skip = false;
+  $('#skipPlayoff').onclick = () => { skip = true; duel?.pick(null); };
+  for (let i = 0; i < pairs.length && !skip; i++) {
+    $('#duelStatus').textContent = `Round ${i + 1} of ${pairs.length}`;
+    const [a, b] = await Promise.all([loadSample(pairs[i].a), loadSample(pairs[i].b)]).catch(() => [null, null]);
+    if (!a || !b) continue;
+    const choice = await new Promise(async res => {
+      duel = { pick: res };
+      $('#duelA').onclick = () => res('a'); $('#duelB').onclick = () => res('b');
+      for (const [btn, s] of [['#duelA', a], ['#duelB', b]]) {
+        if (!duel) return;
+        $(btn).classList.add('playing'); await play(s); $(btn).classList.remove('playing');
+      }
+    });
+    stop(); duel = null;
+    document.querySelectorAll('.choice').forEach(c => c.classList.remove('playing'));
+    if (!choice) break;
+    const [w, l] = choice === 'a' ? [a, b] : [b, a];
+    await api(`/api/session/${session.id}/duel`, { method: 'POST', body: { winner: w.key, loser: l.key } }).catch(() => {});
+  }
+}
+
+// ---------- results ----------
+let run;
+function renderResult(r) {
+  run = r;
+  const when = new Date(r.startedAt).toLocaleString();
+  $('#resultTitle').textContent = r.names?.length === 2 ? `Our playlist: ${r.names.join(' & ')}` : `${r.playlist.length} songs from ${r.votes} gut calls`;
+  const m = r.match;
+  $('#matchBanner').hidden = !m;
+  if (m) $('#matchBanner').textContent = `${m.compatibility}% match · ${m.bothLiked} songs you both liked` +
+    (m.previous != null ? ` · ${m.compatibility >= m.previous ? 'up' : 'down'} from ${m.previous}%` : '') +
+    (m.sessions > 2 ? ` · ${m.first}% → ${m.compatibility}% over ${m.sessions} sessions` : '');
+  $('#resultMeta').textContent = `${when} · mood: ${MOODS.find(m => m[0] === r.mood)?.[1] ?? r.mood}`;
+  $('#tracks').innerHTML = r.playlist.map(t => `
+    <li><div><b>${esc(t.title)}</b> — ${esc(t.artist)}<div class="why">${esc(t.why)}</div></div>
+      <div class="links"><a href="${esc(t.youtube)}" target="_blank" rel="noopener">YouTube</a><a href="${esc(t.amazon)}" target="_blank" rel="noopener">Amazon</a></div></li>`).join('');
+  $('#amazonBtn').href = `/api/runs/${r.id}/amazon.csv`;
+  $('#exportMsg').hidden = true;
+  renderFeedback(r);
+  if (r.youTubePlaylistUrl) note(`YouTube playlist: <a href="${esc(r.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>`);
+}
+function renderFeedback(r) {
+  const picked = new Set(r.feedback?.tags ?? []);
+  $('#fbTags').innerHTML = FEEDBACK.map(t => `<button class="chip" aria-pressed="${picked.has(t)}">${esc(t)}</button>`).join('');
+  $('#fbTags').querySelectorAll('.chip').forEach(b => b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
+  $('#fbNote').value = r.feedback?.note ?? '';
+  $('#fbMsg').textContent = r.feedback ? 'Saved.' : '';
+  $('#fbSave').onclick = async () => {
+    const tags = [...$('#fbTags').querySelectorAll('.chip[aria-pressed=true]')].map(b => b.textContent);
+    try { await api(`/api/runs/${r.id}/feedback`, { method: 'POST', body: { tags, note: $('#fbNote').value } }); $('#fbMsg').textContent = 'Saved. Thanks!'; }
+    catch (e) { $('#fbMsg').textContent = e.message; }
+  };
+}
+function note(html) { $('#exportMsg').innerHTML = html; $('#exportMsg').hidden = false; }
+function alertBox(msg) { note(esc(msg)); if (!$('#setup').hidden) $('#cacheLine').textContent = msg; }
+
+$('#amazonBtn').addEventListener('click', () => note(
+  'CSV downloading. To put it in Amazon Music: open <a href="https://soundiiz.com" target="_blank" rel="noopener">Soundiiz</a> or ' +
+  '<a href="https://www.tunemymusic.com" target="_blank" rel="noopener">TuneMyMusic</a>, choose "file / CSV" as the source and Amazon Music as the destination. ' +
+  'The ISRC column makes the matches exact.'));
+
+$('#copyBtn').onclick = async () => {
+  const text = run.playlist.map((t, i) => `${i + 1}. ${t.artist} – ${t.title}`).join('\n');
+  try { await navigator.clipboard.writeText(text); note('Copied.'); }
+  catch {
+    // Plain-http Wi-Fi mode has no Clipboard API; the old textarea route still works on phones.
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove();
+    note(ok ? 'Copied.' : 'Copy failed; select the list and copy it manually.');
+  }
+};
+
+$('#ytBtn').onclick = async () => {
+  await refreshState();
+  const yt = state.youtube;
+  if (!yt.hasClient) return note(`YouTube isn't set up yet. Follow YOUTUBE_SETUP.md (about 10 minutes, once), then save the client file to:<br><code>${esc(yt.clientPath)}</code>`);
+  if (!yt.connected) return note(state.local
+    ? 'Connect your YouTube account first: <a href="/auth/youtube">Connect YouTube</a>. You\'ll come back here afterwards.'
+    : 'Connect YouTube once from the PC (open HookMe there → any playlist → Create YouTube playlist). After that you can export from your phone.');
+  const est = await api(`/api/runs/${run.id}/youtube/estimate`);
+  const title = prompt('Playlist title', `HookMe ${new Date(run.startedAt).toLocaleDateString()}`);
+  if (title === null) return;
+  note(`Creating playlist… (uses about ${est.cost} of ${est.left} quota units left today)`);
+  $('#ytBtn').disabled = true;
+  try {
+    const res = await api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title } });
+    note(`Added ${res.added} songs. <a href="${esc(res.playlistUrl)}" target="_blank" rel="noopener">Open the YouTube playlist</a>` +
+      (res.notFound.length ? `<br>No official upload found for: ${esc(res.notFound.join('; '))}` : ''));
+  } catch (e) { note(esc(e.message)); }
+  finally { $('#ytBtn').disabled = false; }
+};
+
+// ---------- history ----------
+async function loadHistory() {
+  const runs = await api('/api/runs');
+  $('#runs').innerHTML = runs.map(r => `<li><button data-r="${esc(r.id)}">${new Date(r.startedAt).toLocaleString()}</button>
+    <span class="muted"> · ${r.votes} votes · ${r.tracks} songs${r.youTubePlaylistUrl ? ' · on YouTube' : ''}</span></li>`).join('')
+    || '<li class="muted">No runs yet.</li>';
+  $('#runs').querySelectorAll('button').forEach(b => b.onclick = async () => { renderResult(await api(`/api/runs/${b.dataset.r}`)); show('result'); });
+}
+
+window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.length, loading });  // debugging aid
+
+// ---------- boot ----------
+(async () => {
+  await refreshState();
+  renderProfiles(); renderMoods(); renderSettings();
+  genres = await api('/api/genres').catch(() => []);
+  renderGenres();
+  if (location.hash === '#yt-connected') { history.replaceState(null, '', '/'); $('#cacheLine').textContent = 'YouTube connected. Open a run from History to export it.'; }
+  setInterval(() => { if (!$('#setup').hidden) refreshState(); }, 5000);
+  analysisLoop();
+  renderCalibration();
+})();

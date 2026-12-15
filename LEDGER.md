@@ -1,0 +1,306 @@
+# HookMe ledger
+
+Running record of decisions, facts and lessons, so a new conversation can pick this up without losing anything. Newest entries go at the top of each section.
+
+## Current direction (2026-12-15)
+**Read PLAN.md first.** The user approved the following:
+- The browser app becomes the main app (phone + PC), at https://kesslertomtwo.github.io/hookme/.
+- The C# code moves to `lab/` as simulator/reference; no new user features there.
+- A Cloudflare relay for remote converge with **2–5 people**.
+
+Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
+Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
+
+## Status (2026-12-15, v0.9: diagnostics)
+User asked for logs they can send back to drive iteration.
+- `Diagnostics.cs`. **DiagLog** writes JSONL to `logs/trace-YYYY-MM-DD.jsonl`, pruned at 30 days / 20 MB, and never throws. Events:
+  - `app_start`
+  - `session_start` (settings snapshot, history size, ready pool)
+  - `pick` (title/artist/genres/source/lang/fingerprint?, mode e.g. `Focus>Probe`, mu, sd, P(like) per listener, score, capped, genre repeats, pool)
+  - `vote` (vote, reaction ms, hook offset, picker, replays)
+  - `lost`, `finish` (playlist with score and why), `feedback`
+  - `log` (Warning+ from any ILogger via DiagLoggerProvider), `api_error`
+  - `client` (browser `error`, `stall` > 500 ms, `first` = time to first sample; rate-limited to 120/h)
+- `Acquisition.Pick(..., trace)` explains each pick (`PickTrace`).
+- **DiagReport**, per session: radio, "after first like" (share of the next 8 picks in the first liked genre; this is the user's v0.8 complaint, measured directly), capped, lost, median reaction, hooked, feedback. It also reports model calibration (AUC, Brier, reliability bins of predicted P(like) vs actual), like rate by pick mode / source / hook finder, stalls, and the most common problems.
+- **DiagExport** `/api/diagnostics.zip` = README + report.txt + summary.json + logs. No secrets (tested with planted token/PIN files). `/api/diagnostics/report` shows the text.
+- UI: "How did this run feel?" (12 tags + note) on the results screen, stored in `RunRecord.Feedback`, plus Export buttons on results and History.
+- Runner: `--diag <zip|folder|jsonl>`.
+- Tests 107/107 (6 new DiagTests), 17/17 JS. Browser smoke clean; export verified in demo.
+- `CalibrationTests.Service_gathers_playlists...` failed once ("clips are protected while pending"), then passed 3/3. It's timing-sensitive; watch it.
+
+### When the user sends a diagnostics zip
+1. `--diag` it.
+2. Check AUC (< 60 % means the taste map isn't learning their taste, so look at fingerprint trust / kernel mix), "after-1st-like" (>= 5/8 = radio station again), like rate Probe vs Focus (Focus should be clearly higher), hook finder v1 vs v2, stalls (prefetch too slow), problems.
+3. Cross-check against feedback tags.
+
+## Phone-only version (GitHub Pages): plan
+User created a GitHub account (2026-12-15). The phone-only build means porting the server to the browser: catalog, taste GP, acquisition, playlist and storage (IndexedDB). YouTube moves to Google Identity Services token flow with a "Web application" OAuth client whose origin is the Pages URL. The C# stays as the reference; golden vectors from the C# tests cross-check the JS port.
+**Phone check result (2026-12-15, Android Firefox 162, from https://kesslertomtwo.github.io/hookme/): everything needed works.**
+- Deezer API works via JSONP only; direct fetch is blocked (no CORS).
+- Deezer and Apple previews fetch and decode in Web Audio, so fingerprint and hook finder can run on the phone.
+- Apple RSS charts and iTunes search work by direct fetch.
+- OfflineAudioContext, IndexedDB (10.7 GB quota) and service worker are all available.
+- The "0 KB" in the probe is a display bug: decodeAudioData detaches the buffer before byteLength is read.
+- Repo: github.com/kesslertomtwo/hookme (public, Pages from main / root). Claude can push via the GitHub app; Pages/settings API is not reachable.
+- Not possible on a static site: two-phone Converge (needs a relay server). Same-phone duo works.
+**Blocker to verify first (done, see above):** a static site can only use services that allow browser access. `probe/index.html` tests Deezer (direct + JSONP), Apple RSS/search, preview decode via fetch, OfflineAudioContext and IndexedDB on the user's phone. Port only after its results.
+- If preview decode fails (no CORS on audio): fall back to plain `<audio>` playback (works without CORS), with no in-browser fingerprint or hook finder on phone. Use the deterministic 30 %-in window and crowd hook marks. The taste map then runs on metadata + playlists ("no sound" sim row: 47/60/67 %).
+
+## Status (2026-12-15, v0.8: variety fix, "it feels like a radio station")
+User feedback: one liked reggae song, then half the samples were reggae/reggaeton. One R&B pick, then half were R&B.
+Cause: the taste map exploits too early (focus straddle right after the probes), and the classic Range genre penalty was lost in the rewrite.
+Fix, all in `Acquisition.Pick`, with `Context` now carrying RecentGenres, Range and an Rng:
+- **Genre cap:** a genre may take at most `GenreCap(range)` = 4 (one lane) … 2 (all over the map) of any 8 consecutive samples. The cap is hard unless every candidate is capped.
+- **Soft repeat penalty:** (0.05 + 0.1·range) per recent same-genre sample.
+- **Explore mix:** in Focus/Explore, a pick uses Probe scoring with chance `ExploreChance` = (0.55 − 0.6·progress)/(1 + history/40), clamped 0.08–0.55, × (0.6 + 0.8·adventure). The fun guard is never diluted. The mix is high early in the first run and fades with history.
+- Weakening the genre kernel (WGenre 0.35 → 0.15/0.25) was tried and rejected: it fixed radio but broke the no-sound fallback (62 → 43 % in session 3). WGenre stays 0.35.
+
+Simulator (16 users). New metric **radio** = top genre's share of the first 16 samples; random play ≈ 27 %.
+| | radio s1 | solo bangers s1/s2/s3 | converge s1/s2/s3 |
+|---|---|---|---|
+| v0.7 | 43 % | 62/75/83 % | 65/75/82 % |
+| v0.8 | 30 % | 58/73/79 % | 72/80/82 % |
+Cost: about 3 points of solo banger rate for a first run that feels like discovery. The no-sound/no-playlist fallback is weaker (s3 62 → 45 %). The real app always has sound analysis, so accepted; revisit if the Fingerprint check shows sound is weak.
+Tests: 101/101 C# (new `One_like_does_not_turn_the_run_into_a_radio_station`), 17/17 JS, solo browser smoke clean.
+
+## Status (2026-12-15, v0.7: taste map: the algorithm rework)
+User asks:
+- Make the algorithm "10x better" for both halves (Hook and Converge).
+- Find more signal (playlists, taste relationships).
+- Use out-of-sample playlists to discipline the speculative fingerprint.
+
+**Taste map** (`Settings.Algorithm = "taste"`, default; `"classic"` keeps the old path):
+- `window.js describeClip`: 28-number fingerprint, layout in `AudioDescriptor.cs`, Version 1.
+  - 1024-pt FFT at ~11 kHz, hop 512.
+  - 26 mel filters → MFCC 1–12 means + MFCC 1–4 std.
+  - Tempo (onset-envelope autocorrelation, 60–180 BPM), dB loudness, p90–p10 dynamics, centroid mean/std, flatness, 85% rolloff, <200 Hz and >3 kHz ratios, onset rate, Krumhansl major−minor, chroma entropy.
+  - Silence frames skipped.
+- Computed by the browser for every played sample (`needsAudio`) and by an idle queue (`/api/analysis/todo` → `POST /api/analysis`; OfflineAudioContext at 22 kHz, so no user gesture is needed).
+- Stored raw on `Track.Audio`. Standardized via running `FeatureStats` (Welford, clamp ±4), then multiplied by calibration weights.
+- `Signals.cs`: crowd context per artist = sparse vector:
+  - `pl:{deezer playlist}` from `/artist/{id}/playlists`
+  - `w:{title word}` at 0.3
+  - optional Last.fm `ar:{similar}` (match) and `tag:{tag}`
+  - Stored in `artist-context.json` and refreshed after 30 days. Enriched per Prefetcher pass (favourites first, then upcoming clips; max 25).
+  - "Often playlisted with X" candidates come from `/playlist/{id}/tracks`.
+  - ListenBrainz skipped: 2026 auth requirement on metadata lookup, and mbid-mapping was removed.
+- `TasteGP`: exact GP regression with Cholesky.
+  - Kernel = AudioVar·RBF(ℓ² = 0.25·d) + MetaVar·(0.35 genre-Jaccard + 0.35 same-artist + 0.1 pop-RBF + 0.1 era-RBF + 0.1 same-language + WContext·crowd-cosine), times a mood factor (same 1, Any .85, other .7).
+  - Reward: Hooked 1, Love .75, Keep .4, NotThis −.5, KillGenre −.9, Skip −.15.
+  - Noise: .12·(.6 + .8·rt/clip), Skip .6, ×(1 + .15·runsAgo).
+  - Prior from settings: −.15, +.3 loved genre, popularity fit.
+  - Max 320 observations.
+  - `Fitted` = after ≥12 votes, choose the kernel mix (sound/meta/crowd) with max log marginal likelihood among 5 candidates plus the defaults.
+- `Acquisition`:
+  - Probe (fraction (.15 + .2·adventure)/(1 + history/60): σ + .3μ, skip μ < −.45)
+  - Focus (straddle (1.2 + .8·adv)σ − |μ − bar| + .4μ, where bar = K-th best μ ≥ .25)
+  - Guard (≤1 positive in the last 4 → μ − .3σ)
+  - Explore (5 positives in a row)
+  - Batch diversity by fantasizing.
+  - Duo: soft-min (t = .15) of both GPs.
+- `PlaylistRanker`: LCB μ − 0.3σ, MMR λ = .15 (kernel similarity), ≤2 per artist, flow arc (peak at ~2/3, artist spacing with look-ahead), "Sounds like X, which you loved".
+- Converge match = .5·agreement + .5·**overlap** (cosine of both P(like) vectors over ≤400 known songs), plus **shared bangers found** (P_A·P_B ≥ .5). Cached per vote count.
+- Prefetcher stocks by UCB μ + .8σ (taste map), ≤2 per artist.
+
+**Simulator** (`tests/HookMe.Tests/Sim.cs`, `-- --sim N`): 1,800 songs in a hidden 8-D style space (12 styles), 6 coarse genres (15% mislabelled), 28-D noisy linear fingerprint view, 400 crowd playlists (70% one style, 30% two, 10% stray). Listeners like 2 styles, plus artist quirks, popularity taste and vote noise. Banger = top 8%. 32 samples per session.
+
+| SOLO banger rate (fun) | session 1 | session 2 | session 3 |
+|---|---|---|---|
+| Random | 8% (28%) | 7% | 8% |
+| Classic (v0.6) | 14% (30%) | 19% (36%) | 21% (39%) |
+| **Taste map** | **62% (49%)** | **75% (64%)** | **83% (61%)** |
+| …without playlists | 63% | 69% | 74% |
+| …sound 5× noisier | 55% | 59% | 74% |
+| …no sound at all | 46% | 63% | 68% |
+| …no sound, no playlists | 30% | 45% | 62% |
+
+| CONVERGE joint banger rate (both liked while sampling) | s1 | s2 | s3 |
+|---|---|---|---|
+| Classic | 11% (10%) | 15% (16%) | 21% (16%) |
+| **Taste map** | **65% (27%)** | **75% (36%)** | **82% (38%)** |
+
+- Taste map vs classic: about 4× the bangers in solo and about 4–6× in converge. Versus random: about 8–10×. Fun while sampling up from about 30% to about 50–64%. **Not literally "10×" over classic; reported as measured.**
+- Tuning: length-scale 0.5 → 0.25, caution .5 → .3, diversity .25 → .15. Chosen on world seed 7, held-out seed 3: 55% → 66%.
+- A fixed crowd weight hurt when sound was clean, so it's now chosen per listener (marginal likelihood).
+- **Caveat:** the simulator encodes the assumption that clip sound and playlist co-occurrence relate to taste. The **fingerprint check** tests that on real data.
+
+**Fingerprint check** (`Calibration.cs`): about 24 Deezer playlist searches (chill … disco), up to 15 distinct-artist tracks each. Clips are downloaded in batches of 12, protected, fingerprinted by the browser, then deleted.
+- AUC: P(same-playlist, different-artist pair closer than a cross-playlist pair). Raw, weighted and genre-label baselines.
+- Per-dimension Fisher weights are learned on half the playlists and scored on the other half (held out).
+- Sound trust = .1 + (AUC − .5)/.25·.7, clamped .1–.8. It sets `TasteGP.DefaultParams.AudioVar` and `AppStore.AudioWeights`.
+- Calibration songs are never sampled and never playlisted.
+- Demo run correctly reported no signal (52%) for random demo tones.
+- **To do on the user's PC: run it on real music and record the numbers here.**
+
+Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and > 35% bangers.
+
+## Status (2026-12-15, v0.6: Converge, two phones)
+- Modes on the setup screen: Just me / **Two phones** (converge) / Two on this device (WASD).
+- Two phones: the host starts and gets a 4-digit **join code**. The partner phone uses *Join a friend*, then picks or adds its profile. Audio plays on the host only. The host posts `now {key, offset}` per sample; the partner polls `GET /api/session/{id}/now` every 250 ms and votes with its own profile. The host polls every 300 ms and counts partner votes (no double posting). A partner Hooked vote without an offset uses the host's offset.
+- **Match**: `Convergence.Compute` = 60% this session's agreement (same reaction, skips ignored) + 40% `Similarity.Between`. Stored per pair in `pairs.json` (`PairPoint`), so results say "up from 48%" or "48% → 71% over 3 sessions". The live line shows "finding out…" until there are 3 shared reactions.
+- **Bridge artists** (`Discovery.BridgeAsync`): related to both people's top artists, or one person's favourite related to the other's. Added to the pool whenever 2 profiles are active. Playlist reason: "A bridge between your two tastes".
+- Verified with two emulated Pixel phones over two sessions: 22% → 67% "up from 22%", both phones show the shared playlist, no page errors. 81 C# + 12 JS tests.
+
+## Status (2026-12-15, v0.5: Hooked me + hook finder v2)
+- **Hooked** vote (user idea, "Super Like"): double-tap on the circle / gold button / H (P2: E). It's Love ×1.5 on beliefs, goes first in the playlist ("It hooked you"), and stores a **HookMark** (profile, offset seconds) in `hook-marks.json`.
+- Gesture change: single tap no longer replays (it would fire before a double-tap). **Press and hold** replays now. Replays are counted and sent with votes.
+- **Hook finder v2** (`window.js pickHook`): 10 frames/s; chroma from 1024-pt FFT at ~11 kHz (55 Hz–4 kHz); repetition = best diagonal-stripe match (1 s path, ≥1.5 s lag) in the self-similarity matrix. Window features:
+  - repeat (min-max in clip)
+  - energy (top 12 dB of clip)
+  - lift (first second vs previous 3 s, +6 dB = 1)
+  - activity (min-max)
+  - brightness (min-max)
+  - Default weights: .45/.2/.15/.1/.1.
+  - First try used min-max for energy too. That made "louder" binary, so a loud non-repeating burst beat a repeated riff. Fixed by switching energy and lift to dB.
+- **Learning** (`HookTuning.Record`): v2 windows only. Reward on positive votes only: Hooked = 1; Love = .4 + .6·speed; Keep = .2 + .5·speed; +.1 per replay. Update rule `w += 0.1·(r − baseline)·(f − 0.5)`, floor 0.02, then renormalise.
+- **A/B**: `Settings.CompareHookFinders` (default on) sends 50% of samples to v1. `PickerStats.Score` = reward per sample, per picker (v1/v2/crowd/cached), shown on the setup screen.
+- **Similar listeners** (local profiles for now): `Similarity.Between` = cosine of (mean − .5) over shared g/a/l features with evidence ≥1, × n/(n+5), floored at 0.
+  - `SessionService.Crowd` ranks hooked tracks by min(.2, .12·Σsim) and gives the hook offset from the most similar marker. They enter a session **only through reserved slots**: up to max(1, planned/5) per session, best match first, after this listener's own vetoes; extras wait for a later session. (A plain score boost was tried first; with 10 crowd hooks they took 5–8 of 13 samples, which crowded out discovery.)
+  - Hooked clips stay cached (Prefetcher.Protected + FinishAsync) until every profile has heard them. Capped at the 200 most recent.
+- **Product path**: hook marks are `{track, seconds, profile}`, with no audio, so a shared cloud "crowd hooks" service can be added later without redistributing clips.
+- Verified: Pixel 7 emulation with double-tap/hold/swipes → 10 Hooked, 4 replays, 15 v2 / 17 v1 samples, 10 hook marks, weights moved. 75 C# + 12 JS tests.
+
+## Status (2026-12-15, v0.4: renamed HookMe)
+- Renamed GutCheck → **HookMe** (user's choice; fine with the dating connotation because duo mode doubles as a date/compatibility tool).
+- Data folder moves automatically: `%LOCALAPPDATA%\GutCheck` → `%LOCALAPPDATA%\HookMe` (`AppPaths.DataDir`). Env vars are now `HOOKME_DATA/DEMO/LAN`. The Wi-Fi cookie is now `hm_key`, so phones re-enter the PIN once.
+- Trademark notes (not legal advice): VIBECHECK is registered in software classes (Vibecheck Technology, Reg 7692049) and VYBE CHECK is pending, so those were rejected. No registered HOOKME was found in a quick search, but dating apps "Hook Me App" and "HookMeApp" use the name, and HOOK is filed for mobile software (Hook Media LLC). **A clearance search is needed before any commercial launch.**
+- Product idea from the user: duo mode as a dating tool. Needs remote duo (two phones, shared session) + a compatibility score. Pairs naturally with the phone-only build.
+
+## Status (2026-12-15, v0.3: phone via Wi-Fi)
+- User is on Android. Decision: **both**. Wi-Fi mode now (PC serves, phone browses), then a phone-only build next.
+- `--lan` / `start.ps1 -Lan` binds 0.0.0.0:5178 behind `LanGate`. Loopback always passes. Other devices need a 6-digit PIN (new each start, printed in console) and get an HttpOnly cookie holding a random key from `lan-key.txt` (survives restarts). 5 wrong PINs = 10-min lockout per IP. `/api` and `/clips` return 401 when locked.
+- YouTube OAuth stays PC-only (loopback redirect); `/auth/youtube` from a phone explains that.
+- Touch: swipe ↑→←↓ on the play screen, tap the circle to replay, swipe ←/→ in the playoff, vibration on vote, phone layout, textarea fallback for Copy (no Clipboard API on plain http).
+- Console: ASP.NET request logging set to Warning so the PIN isn't buried.
+- Verified as an emulated Pixel 7 on a non-loopback address: PIN flow, 32 swiped votes, playoff, playlist, copy; no page errors. 64 C# + 6 JS tests.
+
+### Phone-only build (next): open questions
+- Hosting: a claude.ai artifact can't do it, because its sandbox blocks outside fetches and remote audio. Plan: static web app on **GitHub Pages** (needs the user's GitHub account).
+- Browser-direct sources: Apple RSS is reportedly CORS-open (unverified for topsongs). Previews play in `<audio>` without CORS, but best-window analysis needs CORS, so we'd fall back to a fixed hook offset if it's missing. Deezer has no CORS → JSONP. iTunes Search supports JSONP.
+- Storage moves to IndexedDB on the phone. YouTube needs a Web OAuth client (GitHub Pages origin), a different setup from the desktop client.
+- Logic to port to JS: Preference, Selector (incl. Beta sampling), Discovery, Playlist builder, Lang. Keep the C# version as the reference and share test vectors.
+
+## Status (2026-12-15, v0.2: region + language)
+- User feedback on the first live run: works, but too much Spanish-language music (American living in Costa Rica).
+- Cause: Deezer localises genre charts by the caller's IP. Fix: a **Music region** setting (default US). Genre charts now come from Apple's per-country Top Songs feed (`itunes.apple.com/{cc}/rss/topsongs/limit=N/genre=G/json`, previews included) and fall back to Deezer if Apple fails or the genre isn't mapped (the status line shows "used Deezer").
+- **Languages** filter + `l:{lang}` learned feature. `Lang.Detect` is a title/album heuristic (stopwords, accents, script); one-word titles → "?". The option "allow unknown" is on by default; turning it off can empty the pool, so the UI warns and an empty session returns to setup with a message.
+- Artist identity is now the normalised name (`Track.ArtistKey`), so Apple and Deezer copies of one artist share a belief. Old model files migrate once (`MigrateArtistKeys`, flag `ArtistKeysV2`).
+- One-time upgrade purge removes unjudged tracks that came from IP-localised Deezer charts (`Maintenance.PurgeIpCharts`, flag file `upgrade-region-v1.flag`).
+- Genre names are requested in English (Accept-Language header).
+- 59 C# + 6 JS tests pass. Apple feed parsing is tested against the documented legacy-RSS shape but **not yet against the live feed**. If the status line shows "Apple charts unavailable", open the feed URL for the region in a browser and send the first lines.
+- Apple genre ids I'm less sure of: Metal 1153, Brazilian 1122, World 19 (used for African/Asian/Indian). A wrong id gives an empty feed, which falls back to Deezer.
+
+## Status (2026-12-15, v0.1)
+- Working end-to-end in demo mode: setup → adaptive sampling → playoff → playlist → exports → history.
+- 43 C# tests and 6 JS tests pass. A headless-Chrome UI run (13/13 samples, playoff, results, history) shows no console errors.
+- **Not yet run against the live Deezer/Apple/YouTube APIs**: the build sandbox had no network access to them. First live run on the user's PC is the real integration test (see "First live run checklist").
+
+## Scope decided with the user
+- Personal tool first; keep a product path open.
+- Playlist targets: **YouTube** (direct, official sources preferred) and **Amazon Music** (CSV for Soundiiz/TuneMyMusic, since Amazon has no public playlist API).
+- PC only. Touring filter deferred to v2.
+- Accepted design changes: one keypress per sample (4 votes), reaction time as signal, Familiar↔Adventurous slider, Popularity + Range sliders instead of two overlapping popularity sliders, mood pick, playoff, why-this-track, duo mode, no cookie scraping.
+
+## Architecture
+- `src/HookMe` ASP.NET Core minimal API (.NET 10, RollForward=Major), **no NuGet packages** (nuget.config clears sources). Binds to 127.0.0.1:5178.
+- Storage: JSON files in `%LOCALAPPDATA%\HookMe` (`AppStore`, atomic writes, a corrupt file is kept as `.corrupt-*`). Swap for SQLite for the product.
+- UI: vanilla JS in `wwwroot` (`app.js`, `window.js`). Web Audio decodes each clip and picks the best window client-side, then posts the offset back so it's cached.
+
+| Module | Role | Tests |
+|---|---|---|
+| Models.cs | Track, Settings, Profile, RunRecord | via others |
+| Preference.cs | Beta stats per feature (g/a/p/e/l) per mood + global; vote deltas; reaction weight; decay; artist-key migration | PreferenceTests (9), ArtistKeyTests (4) |
+| Selector.cs | Thompson scoring, sliders, least-misery duo, diversity Pick, SessionSize | SelectorTests (8) |
+| Catalog.cs | DeezerCatalog (throttle 120 ms, quota retry, 6 h chart cache, artist/track search), ItunesPreviews fallback, AppleCharts (regional feed), RegionalCatalog (Apple charts → Deezer fallback, am: id → Deezer id by name, ISRC via Deezer search) | CatalogTests (5), AppleChartTests (2), RegionalCatalogTests (4) |
+| Lang.cs | Language guess + settings filter | LangTests (5) |
+| Store.cs → Maintenance | One-time purge of IP-localised chart tracks | UpgradeTests (1) |
+| Discovery.cs | Genre weighting by Adventure; Range → genres per pass; related-artist expansion | DiscoveryTests (4) |
+| ClipCache.cs | Disk clips, 403 → refresh preview, size cap, eviction policy | ClipCacheTests (4) |
+| Prefetcher.cs | Background stocking at 2.5× session size; evicts unwanted; protects open-session clips | SessionTests (prefetch, protection) |
+| Sessions.cs | Start/Next (adaptive)/Vote/Lost/Playoff/Duel/Finish | SessionTests (full flow) |
+| Playlist.cs | Builder (liked first, expansion, pool), why text, playoff pairs, Amazon CSV | PlaylistTests (3), ExportTests (1) |
+| YouTube.cs | PKCE loopback OAuth, DPAPI token, quota ledger (Pacific day), official-source scoring | YouTubeTests (5) |
+| DemoCatalog.cs | Offline catalog + generated WAV previews (`--demo`) | used by integration tests |
+| wwwroot/window.js | v1 picker (RMS + onset flux) and v2 hook finder (FFT, chroma, self-similarity repetition, dB energy/lift, weighted features) | tests/js (12) |
+| Preference.cs → HookTuning, PickerStats, Similarity | Per-listener hook weights + A/B scoreboard; listener similarity | HookedVoteTests (2), HookLearningTests (2), SimilarityTests (1) |
+| Convergence.cs, Sessions.cs → Join/Now/Match | Join codes, live now-state, match math, pair history | ConvergenceMathTests (2), JoinTests (4) |
+| Sessions.cs → Crowd, CrowdKeep | Crowd hook boost/offset, keep hooked clips for others | CrowdHookTests (5) |
+| LanGate.cs | Wi-Fi mode PIN gate, LAN address listing | LanGateTests (5) |
+| Program.cs / app.js | Wiring and UI (keyboard + swipe) | tests/ui/smoke_ui.py (headless Chrome, demo mode); tests/ui/smoke_phone.py (Pixel 7 emulation, Wi-Fi mode) |
+
+**Untested behaviours to cover next:** Windows DPAPI branch (only testable on Windows), YouTube `ExportAsync` HTTP sequence (fake-handler test still to write), token refresh and 7-day-expiry path, Amazon CSV endpoint's lazy ISRC fill, client duo-mode timing.
+
+## External facts (checked 2026-12-15)
+- Spotify: preview URLs, Recommendations, Audio Features/Analysis and Related Artists removed for new apps on 2024-11-27. Since Feb 2026 Dev Mode requires Premium; renamed the "Personal" tier (non-commercial) in Dec 2026. → Not a sample source. It could be a playlist target later (Premium + your own app).
+- Deezer: public read API (no auth) gives charts, related artists, `rank`, `nb_fan`, 30 s `preview`, `isrc` on /track. Preview URLs are signed and **expire**, so download promptly and refresh on 403. New app registration (OAuth) was disabled mid-2025.
+- Apple iTunes Search API: free, no key, `previewUrl` (m4a), about 20 calls/min.
+- YouTube Data API: 10,000 units/day; search 100, insert 50. Refresh tokens for External + Testing apps expire after 7 days.
+- Bandsintown: app_id is granted on request. Ticketmaster Discovery is the self-serve fallback (terms not yet checked). For v2 touring.
+- Amazon Music: no public playlist/catalog API. Bandcamp: no public API.
+
+## Tuning constants (where to change)
+- Vote deltas: `PreferenceModel.Delta`. Reaction weight 1.5 − 0.6·(rt/clip), clamped 0.6–1.5.
+- Score: 0.75 × weighted feature beliefs (genre 0.35, artist 0.35, pop 0.1, era 0.1) + 0.25 × popularity fit.
+- Adventure: evidence scale k = 1 → 0.3; unknown-feature mean 0.38 → 0.62.
+- Diversity: 0.3 per repeated artist; Range × 0.12 per repeated genre (classic). Taste map: genre cap 4→2 per 8 samples by Range, (0.05+0.1·Range) per repeat, explore mix `Acquisition.ExploreChance`.
+- Decay 0.97 per run. A genre is "sunk" (cache evicts it) at mean < 0.25 with evidence ≥ 3.
+- Overstock 2.5×, minimum 40 clips. Cache cap 250 MB. Default budget 2.5 min ≈ 32 samples of 4 s.
+
+## Lessons learned
+1. **In-flight counting (client):** the sample being judged was in neither `done` nor `queue`, so a session ended one short. Fix: count a sample as done when it leaves the queue. Any future pipeline stage needs to be in the in-flight sum.
+2. **Cache eviction vs open session:** the background pass treated judged (Seen) clips as unwanted and deleted them before the playoff replayed them. Fix: `Prefetcher.Protected` = clips served by open sessions. Rule: eviction must never touch what a live session may still play.
+3. A clip that fails to decode must free its slot (`/lost`), or the session silently shrinks.
+4. C# multi-line raw strings need the opening `"""` on its own line; single-line raw strings are fine for JSON.
+5. Offline build: an empty `<packageSources><clear/>` keeps restore from contacting nuget.org. The test project uses a tiny reflection runner instead of xUnit. Moving to xUnit later is mechanical.
+6. `InvariantGlobalization` turns `P0` into "81 %"; format percentages by hand.
+7. In PowerShell, `$args` is automatic, so never assign to it (start.ps1 uses `$runArgs`).
+9. Windows blocks scripts from a downloaded zip (Mark-of-the-Web + RemoteSigned policy): `Get-ChildItem -Recurse | Unblock-File` once. README documents it.
+10. Track caches `ArtistKey`/`Language` in private fields. A `with` expression copies them, so never `with { Title = ... }` or `with { Artist = ... }` on a track whose Language or ArtistKey was already read. Build a new Track instead. (Tests only do it on fresh tracks.)
+11. A filter that can exclude everything needs a visible "nothing matched" path. The client now checks `done === 0` and returns to setup.
+13. Social proof as a score boost snowballs: a few shared hooks took over sessions. Use a capped quota instead (found by a test that repeated 15×).
+12. Deezer charts follow the requester's IP, so a `country` parameter can't change them. Any regional feature needs a source that takes the country explicitly (Apple RSS).
+15. Log *why* a choice was made at the moment it's made (mode, mu, sd, P(like)). Reconstructing it later from votes is impossible, and the calibration check needs the prediction as it was.
+14. A model that is right on average can still feel wrong: one vote shouldn't change the whole next screen. Measure the felt experience (the radio metric) alongside accuracy, and keep variety rules outside the model so tuning the kernel can't silently remove them.
+8. .NET 8 left support in Nov 2026. Target .NET 10 LTS.
+
+## First live run checklist (user's PC)
+- [ ] `.\start.ps1 -Test` passes on Windows (covers the DPAPI branch).
+- [ ] `.\start.ps1` → status line reaches "ready (N clips)". If "last error" mentions Deezer, check whether api.deezer.com answers in a browser.
+- [ ] Samples sound right, and the best window lands on a chorus more often than not.
+- [ ] Amazon CSV imports through Soundiiz/TuneMyMusic.
+- [ ] YouTube connect + export. Check that "Topic" channel matches dominate.
+
+## Backlog
+- v2: touring filter (Bandsintown app_id request; Ticketmaster fallback), country from Settings.
+- Spotify as a playlist target (Personal tier, Premium).
+- Optional Last.fm tags (richer genres than Deezer's ~25).
+- History stats: taste drift per mood, "your fastest loves".
+- Export M3U with preview links.
+
+## Product path (not started)
+- Replace JSON store with SQLite or Postgres; per-user auth; hosted backend.
+- Legal read needed on caching previews: Deezer and Apple terms are written for streaming/promotional display. A hosted product probably can't keep a shared clip cache and should cache per device instead.
+- Spotify's Personal tier is non-commercial, so a product would need Spotify's business tier or drop Spotify.
+- YouTube: Google verification of the OAuth app plus a quota increase request.
+
+## Handoff inputs (everything this session relied on)
+Updated for v0.7. This file plus the repo is the full handoff.
+| Input | Status |
+|---|---|
+| HookMe repo (this folder): src, tests (C#, JS, simulator, ui smoke scripts), README, YOUTUBE_SETUP, LEDGER | **needed** |
+| User's product direction from chat: personal first, product later; Hook + Converge halves; "bangers in 3–5 min"; dating/duo angle; region US + language; Hooked = super-like shared with similar users; crowd signals; out-of-sample validation | **needed** (captured in the Status sections) |
+| API research 2026-12-15 (Spotify lockdown, Deezer endpoints incl. artist playlists/search, Apple RSS, Bandsintown, Last.fm, ListenBrainz auth change, YouTube quota) | reference only (summarised in External facts and Status) |
+| Trademark checks (VibeCheck/VybCheck/UVibeMe/HookMe) | reference only |
+| Prior name GutCheck (data folder auto-migrates) | reference only |
+| Earlier GutCheck zips v0.1–v0.3 | not needed (superseded) |
+| Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
+
+### Previous handoff table (v0.1)
+| Input | Status |
+|---|---|
+| This repo (`HookMe/`) including LEDGER.md, README.md, YOUTUBE_SETUP.md | **needed** |
+| The original concept message (sliders, caching, touring, multi-source) and the Q&A answers (personal first, YouTube + Amazon, PC only, touring later) | **needed** (summarised under "Scope decided" above) |
+| API research from 2026-12-15 (Spotify/Deezer/Bandsintown pages) | reference only (summarised under "External facts") |
+| Headless UI smoke script `tests/ui/smoke_ui.py` (Playwright, run against `-Demo`) | optional |
+| Earlier projects (WorkdayEibBuilder, data-conversion business) | not needed |

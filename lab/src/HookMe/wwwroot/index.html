@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HookMe</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%23ff6b4a%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Hook<span>Me</span></h1>
+  <nav>
+    <button class="link" data-go="setup">New run</button>
+    <button class="link" data-go="history">History</button>
+    <button class="link" data-go="join">Join a friend</button>
+  </nav>
+  <p id="cacheLine" class="muted"></p>
+</header>
+
+<main>
+<!-- SETUP -->
+<section id="setup" class="screen">
+  <p id="setupMsg" class="note" hidden></p>
+  <div class="hero">
+    <div>
+      <h2>How do you want to feel?</h2>
+      <div id="moods" class="moods"></div>
+    </div>
+    <div class="go">
+      <p id="plan" class="plan"></p>
+      <button id="startBtn" class="big">Start listening</button>
+      <p class="muted keys">H hooked me · ↑ love · → keep · ← not this one · ↓ not this genre · space replay</p>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Who's listening</h3>
+      <div class="row"><label for="p1">Listener</label><select id="p1"></select></div>
+      <div class="row"><label>Listening</label>
+        <div class="seg" id="modeSeg" role="group" aria-label="Listening mode">
+          <button data-mode="solo" aria-pressed="true">Just me</button>
+          <button data-mode="converge" aria-pressed="false">Two phones</button>
+          <button data-mode="duo" aria-pressed="false">Two on this device</button>
+        </div>
+        <p class="muted" id="modeHelp"></p></div>
+      <div class="row" id="p2row" hidden><label for="p2">Second listener (W A S D)</label><select id="p2"></select></div>
+      <p id="hookStats" class="muted"></p>
+      <form id="addProfile" class="row inline"><input id="newName" placeholder="Add a person" maxlength="40"><button>Add</button></form>
+    </div>
+
+    <div class="card">
+      <h3>Steer it</h3>
+      <div id="sliders"></div>
+    </div>
+
+    <div class="card">
+      <h3>Time and length</h3>
+      <div id="timing"></div>
+      <div class="row"><label><input type="checkbox" id="blind"> Blind mode (hide artist until you vote)</label></div>
+      <div class="row"><label><input type="checkbox" id="compare"> Compare hook finders (half the samples use the old one)</label></div>
+    </div>
+
+    <div class="card wide">
+      <h3>Fingerprint check</h3>
+      <p class="muted">Tests HookMe's sound analysis against real public playlists: songs people group together should sound alike. Takes ~10 minutes with this page open; the result tunes the taste map.</p>
+      <p id="calStatus"></p>
+      <button id="calBtn" class="ghost">Run the check</button>
+    </div>
+
+    <div class="card wide">
+      <h3>Region and language</h3>
+      <div class="split">
+        <div class="row"><label for="country">Music region: whose charts to start from</label><select id="country"></select></div>
+        <div>
+          <div class="row"><label>Only these languages <span class="muted">(none picked = any)</span></label><div id="langs" class="chips"></div></div>
+          <div class="row"><label><input type="checkbox" id="unknownLang"> Allow songs whose language can't be told from the title</label>
+            <p class="muted">Many one-word titles can't be told apart (English ones too), so unchecking this also hides some songs in your languages.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card wide">
+      <h3>Genres <span class="muted">click: neutral → love → never</span></h3>
+      <div id="genres" class="chips"></div>
+    </div>
+  </div>
+</section>
+
+<!-- PLAY -->
+<section id="play" class="screen" hidden>
+  <div class="stage">
+    <div id="pulse" class="pulse"><span id="count"></span></div>
+    <div id="reveal" class="reveal"></div>
+    <p id="joinBanner" class="banner" hidden></p>
+    <p id="matchLine" class="match" hidden></p>
+    <div class="bar"><div id="progress"></div></div>
+    <div id="voteRows"></div>
+    <p class="muted" id="playHint"></p>
+    <button id="finishEarly" class="link">Finish now and build the playlist</button>
+  </div>
+</section>
+
+<!-- JOIN (partner's phone) -->
+<section id="join" class="screen" hidden>
+  <div class="stage narrow">
+    <h2>Join a friend</h2>
+    <p class="muted">Your friend taps <b>Two phones</b> and starts. Enter the 4-digit code on their screen.</p>
+    <form id="joinForm">
+      <div class="row"><label for="joinCode">Code</label><input id="joinCode" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required class="code"></div>
+      <div class="row"><label for="joinWho">You are</label><select id="joinWho"></select></div>
+      <div class="row inline"><input id="joinNewName" placeholder="…or add your name" maxlength="40"><button type="button" id="joinAdd" class="ghost">Add</button></div>
+      <button class="big">Join</button>
+      <p id="joinMsg" class="muted"></p>
+    </form>
+  </div>
+</section>
+
+<!-- REMOTE (partner's phone during a session) -->
+<section id="remote" class="screen" hidden>
+  <div class="stage">
+    <p id="rWho" class="muted"></p>
+    <div id="rPulse" class="pulse"><span id="rCount"></span></div>
+    <p id="rStatus" class="reveal"></p>
+    <p id="rMatch" class="match" hidden></p>
+    <div class="votes" id="rVotes">
+      <button data-v="Hooked" class="hook"><kbd>2×</kbd>Hooked me</button>
+      <button data-v="Love"><kbd>↑</kbd>Love it</button>
+      <button data-v="Keep"><kbd>→</kbd>Keep</button>
+      <button data-v="NotThis"><kbd>←</kbd>Not this one</button>
+      <button data-v="KillGenre"><kbd>↓</kbd>Not this genre</button>
+    </div>
+    <p class="muted">Music plays on your friend's phone. Swipe or tap here to vote.</p>
+  </div>
+</section>
+
+<!-- PLAYOFF -->
+<section id="playoff" class="screen" hidden>
+  <div class="stage">
+    <h2>Playoff: which one?</h2>
+    <p class="muted">You'll hear A, then B. Press ← for A or → for B (or click).</p>
+    <div class="duel">
+      <button id="duelA" class="choice">A</button>
+      <button id="duelB" class="choice">B</button>
+    </div>
+    <p id="duelStatus" class="muted"></p>
+    <button id="skipPlayoff" class="link">Skip the playoff</button>
+  </div>
+</section>
+
+<!-- RESULT -->
+<section id="result" class="screen" hidden>
+  <div class="resultHead">
+    <div>
+      <p id="matchBanner" class="matchBanner" hidden></p>
+      <h2 id="resultTitle">Your playlist</h2>
+      <p id="resultMeta" class="muted"></p>
+    </div>
+    <div class="actions">
+      <button id="ytBtn">Create YouTube playlist</button>
+      <a id="amazonBtn" class="btn ghost" href="#">Amazon Music file (CSV)</a>
+      <button id="copyBtn" class="ghost">Copy as text</button>
+    </div>
+  </div>
+  <p id="exportMsg" class="note" hidden></p>
+  <ol id="tracks" class="tracks"></ol>
+  <div class="card feedback">
+    <h3>How did this run feel? <span class="muted">helps tune the app</span></h3>
+    <div id="fbTags" class="chips"></div>
+    <textarea id="fbNote" rows="2" maxlength="1000" placeholder="Anything else? e.g. &quot;too much reggaeton after one reggae like&quot;"></textarea>
+    <div class="actions"><button id="fbSave">Save feedback</button>
+      <a class="btn ghost" href="/api/diagnostics.zip" download>Export diagnostics</a><span id="fbMsg" class="muted"></span></div>
+  </div>
+</section>
+
+<!-- HISTORY -->
+<section id="history" class="screen" hidden>
+  <div class="resultHead"><h2>Past runs</h2>
+    <div class="actions"><a class="btn ghost" href="/api/diagnostics.zip" download>Export diagnostics</a></div></div>
+  <p class="muted">The export is one zip with a readable report, your settings and an event log of every sample, vote and error. No sign-ins, keys or audio. Send it to whoever is improving HookMe.</p>
+  <ol id="runs" class="runs"></ol>
+</section>
+</main>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
