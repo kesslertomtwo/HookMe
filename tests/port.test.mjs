@@ -184,6 +184,9 @@ test('discovery: hated genres never drawn; range sets how many genres', () => {
   assert.equal(genreWeight(3, m, s), 0);
   for (let i = 0; i < 30; i++) { const p = pickGenres(genres, m, s); assert.equal(p.length, 2); assert.ok(!p.includes(3)); }
   assert.equal(pickGenres(genres, m, { ...s, range: 1 }).length, 8);
+  for (let i = 0; i < 30; i++) assert.ok(pickGenres(genres, m, { ...s, lovedGenres: [7] }).includes(7), 'a loved genre is always drawn');
+  const many = pickGenres(genres, m, { ...s, range: 0.5, lovedGenres: [1, 2, 4, 5, 6, 7] });
+  assert.equal(many.length, 5); assert.equal(many.filter(g => [1, 2, 4, 5, 6, 7].includes(g)).length >= 3, true);
   assert.deepEqual(titleWords('Best Chill Vibes 2024 - Late Night'), ['chill', 'vibes', 'late', 'night']);
 });
 
@@ -249,7 +252,7 @@ test('full solo run: start → adaptive samples → playoff → playlist → CSV
   const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
   assert.ok(s.planned >= 8);
   const seen = new Set();
-  let n = 0;
+  let n = 0, hooked = 0;
   while (n < s.planned) {
     const items = await e.api(`/api/session/${s.id}/next?count=2`);
     if (!items.length) break;
@@ -258,7 +261,7 @@ test('full solo run: start → adaptive samples → playoff → playlist → CSV
       const clip = await e.clip(it.key);
       assert.ok(clip.bytes.length > 1000 && clip.type === 'audio/wav');
       if (it.needsAudio) await e.api('/api/analysis', { method: 'POST', body: { key: it.key, version: 1, vector: Array.from({ length: 28 }, (_, i) => Math.sin(n + i)) } });
-      const vote = it.genres.includes('Pop') ? (n % 3 ? 'Love' : 'Hooked') : n % 2 ? 'NotThis' : 'Keep';
+      const vote = it.genres.includes('Pop') ? (hooked++ === 0 ? 'Hooked' : 'Love') : n % 2 ? 'NotThis' : 'Keep';
       await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote, reactionMs: 900, offset: 3.5, picker: 'v2', features: { repeat: 0.9, energy: 0.2 } } });
       n++;
     }
@@ -270,6 +273,7 @@ test('full solo run: start → adaptive samples → playoff → playlist → CSV
   assert.equal(run.playlist.length, 30);
   assert.equal(new Set(run.playlist.map(p => p.key)).size, 30, 'no duplicates');
   assert.ok(run.playlist.every(p => p.why && p.youtube.startsWith('https://www.youtube.com/')));
+  assert.ok(hooked > 0, 'a Pop sample was served');
   assert.ok(run.playlist.some(p => p.why === 'It hooked you'));
   const csv = await e.api(`/api/runs/${run.id}/amazon.csv`);
   assert.equal(csv.text.split('\r\n').length, 32);

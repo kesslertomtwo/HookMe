@@ -106,11 +106,18 @@ export function genreWeight(g, models, s) {
   return familiar + (1 - familiar) * s.adventure;
 }
 
-/** Range sets how many genres a pass draws from: one lane = 2, all over the map = 8. */
+/**
+ * Range sets how many genres a pass draws from: one lane = 2, all over the map = 8. Loved genres (an explicit choice)
+ * always get a place, up to k − 2 of them so at least two slots stay open for discovery; the rest are drawn by weight.
+ * (Before: a loved genre could miss the draw, and then the whole run, about 1 first run in 3 on the demo catalog.)
+ */
 export function pickGenres(genres, models, s, rng = Math.random) {
   const k = Math.round(2 + 6 * s.range);
   const weighted = genres.map(g => ({ id: g.id, w: genreWeight(g.id, models, s) })).filter(x => x.w > 0);
   const picked = [];
+  const loved = weighted.filter(x => s.lovedGenres.includes(x.id));
+  for (let i = loved.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [loved[i], loved[j]] = [loved[j], loved[i]]; }
+  for (const x of loved.slice(0, Math.max(1, k - 2))) { picked.push(x.id); weighted.splice(weighted.indexOf(x), 1); }
   while (picked.length < k && weighted.length > 0) {
     let r = rng() * weighted.reduce((a, x) => a + x.w, 0), i = 0;
     for (; i < weighted.length - 1; i++) { r -= weighted[i].w; if (r <= 0) break; }

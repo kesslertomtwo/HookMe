@@ -23,6 +23,7 @@ Causes:
    - Killed genres are kept out of the playlist pool too.
    - The repair flag `kills-v1` rebuilds models again to fill `genreKills`.
    - Retracted advice: don't tell users to press ↓; the app has to work for people who never do.
+5. **Loved genres always get a place in each discovery draw** (up to k − 2, so two slots stay open). Before, a loved genre missed the random draw, and so the whole first run, in 14 of 40 demo first runs; now 0 of 40. With full stocking, a loved genre is about 16 % of samples (Range .5): present, not dominant.
 2. **First-pass lock-in.** One discovery pass draws k = 2 + 6·range genres (5 here) × up to 100 chart songs. The pool then stays ≥ need×2, so discovery never ran again. Fix: genre quota on the ready clips, `genreShare(range)` = 35 % (one lane) … 15 % (all over the map) of the target. Over-quota ready clips are evicted (protected ones kept); the stocking workers reserve quota per genre; discovery runs whenever the *quota-fitting* pool is < need×2.
 3. **Apple mapping:** African (2), Asian (16) and Indian (81) all used Apple "World" (19), a grab-bag (Hawaiian, Irish, klezmer, Tchaikovsky) drawn 3× as often. Soul & Funk (169) shared R&B's chart. These are removed, so they now use Deezer charts.
 4. **8–10 s to the first sample on the phone**, even with 80 clips ready. Likely cause: four loadSample calls each ran the 28-number fingerprint (FFT over 30 s) on the main thread before the first could play. The fingerprint now runs after queueing, one at a time, 1.5 s apart. Check `client first` in the next trace.
@@ -316,6 +317,8 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 16. Look at the result screen, not just the test counts. The web smoke screenshot showed a hated genre and a duplicate song in the playlist; every unit test was green. A filter applied where samples are chosen also has to apply where the playlist is filled.
 17. A test written for a bug has to fail on the old code first. The first version of the hated-genre test passed on the buggy code, because the leak only happens when tracks enter the pool *before* the setting changes (the background pass runs at page load).
 19. A vote's meaning has to survive users who use only some of the buttons. Infer genre dislike softly from misses (lower odds), and exclude only on an explicit choice. "Not this one = genre fine" assumed people would press "not this genre" for genres; this user never did, and the model concluded the opposite of the truth.
+21. Gate pushes on the test result: `node --test … | grep -q '^# fail 0' && git push`. A `grep -E` that prints the failure still exits 0, so a `&&` chain after it pushed a red build once.
+22. Run a flaky test many times and measure before "fixing" the test. The flaky "It hooked you" assertion was hiding a product gap: a loved genre could miss the whole run.
 20. Variety rules at pick time can't fix a lopsided *pool*. Put the same variety constraint where the pool is stocked (quota), or the first discovery draw decides every run after it.
 18. Same song, two keys: Apple (`it:`) and Deezer (`dz:`) list the same recording separately. Identity for "same song" = artistKey + normalised title, not the catalog key.
 
