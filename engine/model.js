@@ -145,11 +145,12 @@ export class PreferenceModel {
     this.contexts = o.contexts ?? {};                       // ctx -> feature -> [a, b]
     for (const k of ['rejected', 'loved', 'kept', 'seen', 'hookedTracks']) this[k] = new Set(o[k] ?? []);
     this.hook = new HookTuning(o.hook);
+    this.genreKills = o.genreKills ?? {};                   // genre -> weight of explicit "not this genre" votes (fades with decay)
     this.artistNames = o.artistNames ?? {};
     this.artistIds = o.artistIds ?? {};
   }
   toJSON() {
-    const o = { contexts: this.contexts, hook: this.hook, artistNames: this.artistNames, artistIds: this.artistIds };
+    const o = { contexts: this.contexts, genreKills: this.genreKills, hook: this.hook, artistNames: this.artistNames, artistIds: this.artistIds };
     for (const k of ['rejected', 'loved', 'kept', 'seen', 'hookedTracks']) o[k] = [...this[k]];
     return o;
   }
@@ -172,7 +173,8 @@ export class PreferenceModel {
       case 'Hooked': this.hookedTracks.add(t.key); this.loved.add(t.key); this.kept.add(t.key); break;
       case 'Love': this.loved.add(t.key); this.kept.add(t.key); break;
       case 'Keep': this.kept.add(t.key); break;
-      case 'NotThis': case 'KillGenre': this.rejected.add(t.key); break;
+      case 'NotThis': this.rejected.add(t.key); break;
+      case 'KillGenre': this.rejected.add(t.key); for (const g of t.genres) this.genreKills[g] = (this.genreKills[g] ?? 0) + w; break;
       case 'Skip': return;
     }
     for (const ctx of mood === Mood.Any ? [GLOBAL] : [GLOBAL, mood])
@@ -197,6 +199,7 @@ export class PreferenceModel {
   }
   decay(factor = 0.97) {
     for (const d of Object.values(this.contexts)) for (const st of Object.values(d)) { st[0] = 1 + (st[0] - 1) * factor; st[1] = 1 + (st[1] - 1) * factor; }
+    for (const g of Object.keys(this.genreKills)) { this.genreKills[g] *= factor; if (this.genreKills[g] < 0.05) delete this.genreKills[g]; }
   }
   genreMean(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a / (a + b); }
   /** Liked artists by key, strongest first: [{artistKey, mean, evidence}]. */
@@ -207,7 +210,12 @@ export class PreferenceModel {
       .filter(x => x.mean > 0.6).sort((x, y) => y.mean * Math.log(2 + y.evidence) - x.mean * Math.log(2 + x.evidence)).slice(0, n);
   }
   /** Genre clearly sunk (cache evicts it): mean < .25 with evidence >= 3. */
-  sunk(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a + b - 2 >= 3 && a / (a + b) < 0.25; }
+  /**
+   * Excluded from stocking only by an explicit "not this genre" (≥ 0.75 vote weight, so one decisive ↓), fading as
+   * runs pass. Repeated "not this one" never excludes a genre: in blind mode the listener can't see the genre, and
+   * people who use this app rarely want a whole genre gone. Those misses only lower its odds (beliefs + taste map).
+   */
+  sunk(g) { return (this.genreKills[g] ?? 0) >= 0.75; }
 
   /** Recomputes the beliefs from the stored votes (after a change to the vote deltas). Keeps hook tuning. */
   static rebuild(old, profileId, runs, tracks, sampleMs) {

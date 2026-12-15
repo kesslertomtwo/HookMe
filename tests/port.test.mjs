@@ -365,14 +365,19 @@ test('discovery: an Apple copy of a known Deezer song is not added again', async
 });
 
 // ---------- web 1.1: fixes from the first phone trace ----------
-test('a dozen "not this one" votes sink a genre instead of making it look loved', () => {
+test('"not this one" lowers a genre\'s odds but never bans it; only "not this genre" does, and that fades', () => {
   const m = new PreferenceModel();
-  for (let i = 0; i < 12; i++) m.applyVote(T('r' + i, [144], 'reg' + i), 'NotThis', 3000, 4000, Mood.Any);
+  for (let i = 0; i < 20; i++) m.applyVote(T('r' + i, [144], 'reg' + i), 'NotThis', 3000, 4000, Mood.Any);
   assert.ok(m.genreMean(144) < 0.25, `mean ${m.genreMean(144)}`);
-  assert.ok(m.sunk(144));
-  const one = new PreferenceModel();
-  one.applyVote(T('x', [144], 'z'), 'NotThis', 3000, 4000, Mood.Any);
-  assert.ok(!one.sunk(144), 'one miss alone does not sink it');
+  assert.ok(!m.sunk(144), 'misses alone never exclude a genre');
+  const s = defaultSettings();
+  assert.ok(wanted(T('new', [144], 'other', { title: 'Shape of You' }), [m], s), 'still stocked');
+  assert.ok(genreWeight(144, [m], s) > 0, 'still drawn by discovery');
+  m.applyVote(T('k', [144], 'kk'), 'KillGenre', 1000, 4000, Mood.Any);
+  assert.ok(m.sunk(144), 'one decisive "not this genre" excludes it');
+  let runs = 0;
+  while (m.sunk(144) && runs < 100) { m.decay(); runs++; }
+  assert.ok(runs > 3 && runs < 40, `ban faded after ${runs} runs`);
 });
 
 test('African, Asian and Indian no longer map to the Apple World chart', async () => {
@@ -398,7 +403,7 @@ test('repair: models are rebuilt from votes, World-chart leftovers removed, once
   store.runs.push({ id: 'r1', profileIds: ['me'], mood: 'Any', votes: [...reg, judgedWorld].map(t => ({ trackKey: t.key, profileId: 'me', vote: 'NotThis', reactionMs: 3000 })), playlist: [] });
   assert.ok(old.genreMean(144) > 0.8);
   repair(store);
-  assert.ok(store.model('me').sunk(144), 'rebuilt with the new delta');
+  assert.ok(store.model('me').genreMean(144) < 0.3 && !store.model('me').sunk(144), 'rebuilt with the new delta: lower odds, no ban');
   assert.equal(store.model('me').seen.size, 13, 'the judged World track is seen too');
   assert.ok(!store.tracks.has('it:w1') && store.tracks.has('it:w2'), 'unjudged World track gone, judged kept');
   assert.equal(store.clips.has('it:w1'), false);

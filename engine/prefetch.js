@@ -114,7 +114,7 @@ export function overQuota(ready, quota) {
   return out;
 }
 
-/** Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated/sunk. */
+/** Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated or explicitly killed. */
 export function wanted(t, models, s) {
   if (t.source.startsWith('calib:')) return false;
   if (t.genres.some(g => s.hatedGenres.includes(g)) || !langAllowed(t, s)) return false;

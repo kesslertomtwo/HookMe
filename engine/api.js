@@ -15,16 +15,17 @@ const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b 
 
 /**
  * One-time repairs, recorded in store.fixes:
- *  - "notthis-v2": rebuild every preference model from the stored votes with the new "Not this one" delta.
+ *  - "notthis-v2" / "kills-v1": rebuild every preference model from the stored votes (new "Not this one" delta;
+ *    explicit genre kills tracked separately).
  *  - "world-chart": drop unjudged tracks (and clips) from the retired Apple "World" chart mapping.
  */
 export function repair(store) {
   const done = new Set(store.fixes ?? []);
   let changed = false;
-  if (!done.has('notthis-v2')) {
+  if (!done.has('notthis-v2') || !done.has('kills-v1')) {
     for (const p of store.profiles)
       store.models.set(p.id, PreferenceModel.rebuild(store.model(p.id), p.id, store.runs, store.tracks, p.settings.sampleSeconds * 1000));
-    done.add('notthis-v2'); changed = true;
+    done.add('notthis-v2'); done.add('kills-v1'); changed = true;
   }
   if (!done.has('world-chart')) {
     const judged = new Set(store.runs.flatMap(r => [...r.votes.map(v => v.trackKey), ...r.playlist.map(i => i.track.key)]));
