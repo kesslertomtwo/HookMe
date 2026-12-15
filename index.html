@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HookMe phone check</title>
+<style>
+  body{font:16px/1.45 system-ui,sans-serif;background:#101418;color:#e8edf2;margin:0;padding:20px;max-width:640px}
+  h1{font-size:22px;margin:0 0 6px} p{color:#9aa7b3;margin:0 0 16px}
+  button{font:inherit;font-weight:600;padding:12px 18px;border-radius:10px;border:0;background:#4fd1c5;color:#06201c;margin:0 8px 12px 0}
+  button.ghost{background:transparent;color:#e8edf2;border:1px solid #33404c}
+  li{margin:6px 0;list-style:none} .ok{color:#68d391} .bad{color:#fc8181} .warn{color:#f6e05e}
+  ul{padding:0} pre{white-space:pre-wrap;background:#0a0d10;padding:12px;border-radius:10px;font-size:13px}
+</style>
+</head>
+<body>
+<h1>HookMe phone check</h1>
+<p>Tests whether a phone-only HookMe can reach music previews directly from this page. It takes about 20 seconds and plays a 1-second sound.</p>
+<button id="run">Run check</button><button id="copy" class="ghost" hidden>Copy results</button>
+<ul id="out"></ul>
+<pre id="raw" hidden></pre>
+<script>
+const out = document.getElementById('out'), lines = [];
+const add = (name, status, detail = '') => {
+  lines.push(`${status.toUpperCase().padEnd(4)} ${name}${detail ? ' — ' + detail : ''}`);
+  out.insertAdjacentHTML('beforeend', `<li class="${status}">${status === 'ok' ? '✓' : status === 'warn' ? '!' : '✗'} <b>${name}</b> ${detail ? '— ' + detail.replace(/</g, '&lt;') : ''}</li>`);
+};
+const timeout = (p, ms = 10000) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]);
+let n = 0;
+function jsonp(url) {
+  return timeout(new Promise((res, rej) => {
+    const cb = '__hm' + (n++), s = document.createElement('script');
+    window[cb] = d => { delete window[cb]; s.remove(); res(d); };
+    s.onerror = () => { delete window[cb]; s.remove(); rej(new Error('script blocked')); };
+    s.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cb;
+    document.head.appendChild(s);
+  }));
+}
+async function corsJson(url) { const r = await timeout(fetch(url)); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+let ctx;
+async function decode(url) {
+  const r = await timeout(fetch(url), 15000);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const buf = await r.arrayBuffer();
+  const audio = await ctx.decodeAudioData(buf);
+  return `${(buf.byteLength / 1024).toFixed(0)} KB, ${audio.duration.toFixed(1)} s decoded`;
+}
+async function step(name, fn, failStatus = 'bad') {
+  try { const d = await fn(); add(name, 'ok', d || ''); return true; }
+  catch (e) { add(name, failStatus, e.message || String(e)); return false; }
+}
+document.getElementById('run').onclick = async () => {
+  out.innerHTML = ''; lines.length = 0;
+  document.getElementById('run').disabled = true;
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  lines.push('HookMe phone check v1 · ' + new Date().toISOString() + ' · ' + location.origin);
+  lines.push(navigator.userAgent);
+  let deezerTrack, appleTrack;
+
+  await step('Deezer data (direct)', async () => { const d = await corsJson('https://api.deezer.com/chart/0/tracks?limit=5'); deezerTrack = d.data?.[0]; return `${d.data?.length} tracks`; }, 'warn');
+  if (!deezerTrack) await step('Deezer data (JSONP)', async () => { const d = await jsonp('https://api.deezer.com/chart/0/tracks?limit=5&output=jsonp'); deezerTrack = d.data?.[0]; return `${d.data?.length} tracks`; });
+  await step('Deezer related artists (JSONP)', async () => { const d = await jsonp('https://api.deezer.com/artist/27/related?limit=5&output=jsonp'); return `${d.data?.length} artists`; });
+  await step('Deezer playlist search (JSONP)', async () => { const d = await jsonp('https://api.deezer.com/search/playlist?q=chill&limit=3&output=jsonp'); return `${d.data?.length} playlists`; });
+  if (deezerTrack?.preview) await step('Deezer audio preview (decode)', () => decode(deezerTrack.preview));
+  else add('Deezer audio preview (decode)', 'bad', 'no track to test');
+
+  await step('Apple charts US (direct)', async () => { const d = await corsJson('https://itunes.apple.com/us/rss/topsongs/limit=5/genre=14/json'); return `${d.feed?.entry?.length} songs`; }, 'warn');
+  await step('iTunes search (direct)', async () => { const d = await corsJson('https://itunes.apple.com/search?term=tim+maia&entity=song&limit=3'); appleTrack = d.results?.[0]; return `${d.results?.length} results`; }, 'warn');
+  if (!appleTrack) await step('iTunes search (JSONP)', async () => { const d = await jsonp('https://itunes.apple.com/search?term=tim+maia&entity=song&limit=3'); appleTrack = d.results?.[0]; return `${d.results?.length} results`; });
+  if (appleTrack?.previewUrl) await step('Apple audio preview (decode)', () => decode(appleTrack.previewUrl));
+  else add('Apple audio preview (decode)', 'bad', 'no track to test');
+
+  await step('Audio analysis (offline render)', async () => {
+    const o = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 22050, 22050);
+    const osc = o.createOscillator(); osc.connect(o.destination); osc.start(); const b = await o.startRendering(); return `${b.length} samples`;
+  });
+  await step('Sound plays', async () => { const osc = ctx.createOscillator(), g = ctx.createGain(); g.gain.value = 0.05; osc.connect(g).connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime + 1); return ctx.state; });
+  await step('Storage (IndexedDB)', async () => {
+    await new Promise((res, rej) => { const r = indexedDB.open('hm-probe', 1); r.onupgradeneeded = () => r.result.createObjectStore('x'); r.onsuccess = res; r.onerror = () => rej(r.error); });
+    const est = await navigator.storage?.estimate?.(); const kept = await navigator.storage?.persist?.();
+    return `${est ? (est.quota / 1e9).toFixed(1) + ' GB quota' : 'quota unknown'}, persistent: ${kept}`;
+  });
+  add('Installable (home screen)', 'serviceWorker' in navigator ? 'ok' : 'warn', 'serviceWorker' in navigator ? 'supported' : 'no service workers');
+
+  document.getElementById('raw').textContent = lines.join('\n');
+  document.getElementById('raw').hidden = false;
+  document.getElementById('copy').hidden = false;
+  document.getElementById('run').disabled = false;
+};
+document.getElementById('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(lines.join('\n')); document.getElementById('copy').textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren(document.getElementById('raw')); }
+};
+</script>
+</body>
+</html>
