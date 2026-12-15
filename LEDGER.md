@@ -11,6 +11,36 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.0: stage 1 engine + solo in the browser)
+The web app at https://kesslertomtwo.github.io/hookme/ runs the whole engine in the page. `?demo` = offline demo catalog (generated tones, separate IndexedDB `hookme-demo`).
+- **engine/** (ES modules, no build step, no dependencies):
+  - `lang.js` (Lang.cs)
+  - `model.js`: track helpers, settings clamps, PreferenceModel/HookTuning/Similarity, `beliefScore` (Selector.Score, means only), `sessionSize`, converge math, `songId`
+  - `catalog.js`: Deezer through JSONP (`output=jsonp&callback=`), Apple RSS + iTunes Search through fetch, RegionalCatalog, `browserHttp()` transport
+  - `store.js`: AppStore on IndexedDB (`kv` store holds one record per C# JSON file; `clips` store holds the bytes); memory backend for tests; event log capped at 5,000 lines
+  - `discovery.js`: TasteService, ContextSignals (Deezer playlists only), Discovery
+  - `prefetch.js`: ClipCache, Prefetcher (4 parallel downloads, 2-minute loop + kick)
+  - `playlist.js`: builder (taste path), ranker, sequence, sounds-like, playoff pairs, Amazon CSV
+  - `sessions.js`: solo + same-device duo
+  - `demo.js`: DemoCatalog + WAV generator
+  - `api.js`: the /api routes app.js calls, same response shapes
+- **app/**: lab wwwroot copied. Changes: api() → engine; clips come from IndexedDB (`clip:KEY`); Amazon CSV and diagnostics download as Blobs; "Two phones", "Join a friend" and the fingerprint check are hidden; YouTube button explains it comes in stage 2. Root `index.html` is the app; `probe/` stays.
+- **Not ported (by plan):** classic algorithm (settings force `taste`), two-phone converge (stage 3 relay), calibration, Last.fm, YouTube export, diagnostics zip/report (the button downloads the raw `trace.jsonl`; `lab --diag file.jsonl` reads it).
+- **Fixed in the port, still open in the C# lab:**
+  1. The taste-path playlist pool didn't filter hated genres or languages, so a genre set to "never" could still fill playlist slots.
+  2. The same song from two sources (Apple `it:` and Deezer `dz:`) could appear twice. Now `songId` = artistKey|norm(title) dedupes in Discovery.merge and in the playlist.
+
+  Found by the web smoke screenshot. A test (`tests/port.test.mjs`) fails on the old code.
+- Tests: 6 golden-vector + 27 behaviour node tests (33/33), and `tests/ui/smoke_web.py`: Pixel-sized headless Chrome, 2 full runs on `?demo` with a reload in between, CSV download, feedback, history, trace download. No console errors. Time to first sample: 0.4–0.7 s cold, 0.25 s warm (demo).
+- **Not yet run against live Deezer/Apple from the browser app.** The sandbox has no network to them. First phone run on the Pages URL is the integration test (checklist below).
+- Rounding: C# `Math.Round` is banker's rounding, JS `Math.round` rounds half up. This only touches displayed percentages.
+
+### First phone run checklist (web)
+- [ ] Pages URL loads; status line goes "discovering music" → "ready (N clips)". If it shows "last error: Deezer unreachable", JSONP is blocked: send the line.
+- [ ] A full solo run finishes; the playlist has songs; the Amazon CSV downloads.
+- [ ] Reload: History still lists the run (IndexedDB kept).
+- [ ] History → Export diagnostics → send the `.jsonl` (lab: `--diag file.jsonl`).
+
 ## Status (2026-12-15, v0.9: diagnostics)
 User asked for logs they can send back to drive iteration.
 - `Diagnostics.cs`. **DiagLog** writes JSONL to `logs/trace-YYYY-MM-DD.jsonl`, pruned at 30 days / 20 MB, and never throws. Events:
@@ -263,6 +293,9 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 15. Log *why* a choice was made at the moment it's made (mode, mu, sd, P(like)). Reconstructing it later from votes is impossible, and the calibration check needs the prediction as it was.
 14. A model that is right on average can still feel wrong: one vote shouldn't change the whole next screen. Measure the felt experience (the radio metric) alongside accuracy, and keep variety rules outside the model so tuning the kernel can't silently remove them.
 8. .NET 8 left support in Nov 2026. Target .NET 10 LTS.
+16. Look at the result screen, not just the test counts. The web smoke screenshot showed a hated genre and a duplicate song in the playlist; every unit test was green. A filter applied where samples are chosen also has to apply where the playlist is filled.
+17. A test written for a bug has to fail on the old code first. The first version of the hated-genre test passed on the buggy code, because the leak only happens when tracks enter the pool *before* the setting changes (the background pass runs at page load).
+18. Same song, two keys: Apple (`it:`) and Deezer (`dz:`) list the same recording separately. Identity for "same song" = artistKey + normalised title, not the catalog key.
 
 ## First live run checklist (user's PC)
 - [ ] `.\start.ps1 -Test` passes on Windows (covers the DPAPI branch).
@@ -285,10 +318,10 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 (web-app port started). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file.
+Updated 2026-12-15 (stage 1 code complete, web 1.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file.
 | Input | Status |
 |---|---|
-| Repo root: PLAN.md (architecture, stages, user actions), LEDGER.md (this), engine/ (browser port), tests/ (node tests + fixtures), probe/ | **needed** |
+| Repo root: PLAN.md (architecture, stages, user actions), LEDGER.md (this), index.html + app/ (web UI), engine/ (browser port), tests/ (node tests + fixtures + ui/smoke_web.py), probe/ | **needed** |
 | lab/: C# reference app, simulator (`--sim`), tuning (`--tune`), diagnostics report (`--diag`), golden-vector writer (`--fixtures ../tests/fixtures/taste.json`) | **needed** (source of truth for algorithm behaviour) |
 | lab/src/HookMe/wwwroot (app.js, window.js, index.html, app.css): the UI to reuse in the web app | **needed** |
 | Phone check results (Android Firefox: Deezer JSONP ok, direct blocked; Apple direct ok; previews decode) | **needed** (recorded under Phone-only plan) |
@@ -302,13 +335,19 @@ Updated 2026-12-15 (web-app port started). **The GitHub repo kesslertomtwo/hookm
 
 ### Web port progress (stage 1)
 - [x] engine/taste.js: TasteGP, kernel-mix selection, fantasize, pLike/reward/noise, acquisition (phases, variety rules, trace), N-person joint, overlap, prior. Matches C# golden vectors exactly (`node --test tests/*.test.mjs`).
-- [ ] engine/catalog.js: Deezer via JSONP (chart, genre, related, artist top, search, playlists, track/ISRC), Apple RSS + iTunes search via fetch, region + language
-- [ ] engine/store.js: IndexedDB (profiles, settings, models, tracks, clip blobs, runs, logs) + import from PC (new PC export endpoint)
-- [ ] engine/preference.js + discovery + prefetch (port Preference.cs, Discovery.cs, Prefetcher.cs minus HTTP server bits)
-- [ ] engine/playlist.js (PlaylistRanker, sequence, why-text, playoff pairs, Amazon CSV)
-- [ ] engine/api.js: in-browser implementation of the /api routes app.js calls, so the UI moves over almost unchanged
-- [ ] app/: copy wwwroot UI, remove Wi-Fi/LAN bits, point api() at engine/api.js, manifest + service worker
-- Then stage 2 (YouTube GIS, diagnostics zip in browser), stage 3 (relay + groups; lab simulator for N = 3–5 first).
+- [x] engine/catalog.js: Deezer via JSONP, Apple RSS + iTunes search via fetch, region + language
+- [x] engine/store.js: IndexedDB. Import from the PC app moved to stage 2.
+- [x] model.js (preference) + discovery.js + prefetch.js
+- [x] engine/playlist.js (incl. Amazon CSV)
+- [x] engine/api.js
+- [x] app/ wired to the engine. Manifest + service worker stay in stage 4.
+- [ ] **Stage 1 done-criterion still open:** a full solo run on the user's phone from the Pages URL with live Deezer/Apple (checklist under "web 1.0").
+- Next: stage 2:
+  1. YouTube through GIS (user creates a Web OAuth client)
+  2. Diagnostics zip/report in the browser
+  3. PC export endpoint + import
+
+  Then stage 3: relay + groups, with the lab simulator for N = 3–5 first.
 Note: `node --test tests/` (a directory) fails on this Node version; pass the files.
 Note: lab/Directory.Build.props disables SourceLink git queries; the build failed inside this repo without it.
 

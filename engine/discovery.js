@@ -1,6 +1,6 @@
 // Candidate pool growth and crowd signals: port of Discovery.cs, Signals.cs (Deezer playlists; Last.fm is stage 4)
 // and TasteService from Taste.cs.
-import { Mood, artistKey, norm, popularity, language } from './model.js';
+import { Mood, artistKey, norm, popularity, language, songId } from './model.js';
 import { TasteGP, priorFor } from './taste.js';
 import { AUDIO_VERSION } from './store.js';
 
@@ -197,11 +197,14 @@ export class Discovery {
 
   merge(found, models) {
     let added = 0;
+    // Song identity → key, so an Apple copy of a Deezer song (or one already judged) isn't added again.
+    const known = new Map();
+    for (const t of this.store.tracks.values()) known.set(songId(t), t.key);
     for (const t of found) {
       if (models.some(m => m.seen.has(t.key))) continue;
-      const existing = this.store.tracks.get(t.key);
-      if (existing) { for (const g of t.genres) if (!existing.genres.includes(g)) existing.genres.push(g); }   // same track from another chart
-      else { this.store.tracks.set(t.key, t); added++; }
+      const existing = this.store.tracks.get(t.key) ?? this.store.tracks.get(known.get(songId(t)));
+      if (existing) { for (const g of t.genres) if (!existing.genres.includes(g)) existing.genres.push(g); }   // same song from another chart
+      else { this.store.tracks.set(t.key, t); known.set(songId(t), t.key); added++; }
     }
     return added;
   }

@@ -1,5 +1,5 @@
 // Session votes → playlist with a reason per track: port of Playlist.cs (taste-map path, ranker, exports).
-import { artistKey, beliefScore, isPositive } from './model.js';
+import { artistKey, beliefScore, isPositive, songId, langAllowed } from './model.js';
 import { joint } from './taste.js';
 import { byPopularityFit } from './discovery.js';
 
@@ -110,7 +110,17 @@ export class PlaylistBuilder {
     for (const t of st.tracks.values())
       if (!likedKeys.has(t.key) && !t.source.startsWith('calib:') && !models.some(m => m.seen.has(t.key))) add(t, '');
     const slots = Math.max(0, s.playlistLength - liked.length);
-    const candidates = [...expansion.values()].map(x => x.t).filter(t => !likedKeys.has(t.key));
+    // Never a hated genre or an excluded language, and each song once even when two sources list it.
+    // (The C# taste path lacks both filters: fix the lab too when it is next touched.)
+    const songs = new Set(liked.map(l => songId(l.track)));
+    for (const m of models) for (const k of m.seen) { const t = st.tracks.get(k); if (t) songs.add(songId(t)); }
+    const candidates = [...expansion.values()].map(x => x.t).filter(t => {
+      if (likedKeys.has(t.key) || t.genres.some(g => s.hatedGenres.includes(g)) || !langAllowed(t, s)) return false;
+      const id = songId(t);
+      if (songs.has(id)) return false;
+      songs.add(id);
+      return true;
+    });
     for (const t of candidates) if (!st.tracks.has(t.key)) st.tracks.set(t.key, t);
 
     const ranked = rank(candidates.map(t => ({ t, x: itemOf(t) })), taste, slots);

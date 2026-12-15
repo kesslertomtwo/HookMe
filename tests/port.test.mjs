@@ -326,3 +326,40 @@ test('a clip that fails frees its slot, so the session still reaches its length'
   for (let i = 0; i < 100 && total < s.planned; i++) total += (await e.api(`/api/session/${s.id}/next?count=4`)).length;
   assert.equal(total, s.planned);
 });
+
+test('playlist never includes a hated genre, an excluded language or the same song twice', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0];
+  await e.api(`/api/profiles/${me.id}/settings`, { method: 'PUT', body: { ...me.settings, hatedGenres: [464], budgetMinutes: 1 } });
+  // Already in the pool from before the settings changed (as when the background pass runs first):
+  // Metal tracks, Spanish tracks, and second copies (other source key) of every pool song.
+  for (let i = 0; i < 40; i++) {
+    e.store.tracks.set(`x:metal${i}`, newTrack({ key: `x:metal${i}`, title: `Shape of You ${i}`, artist: `Metal Z${i}`, artistId: `464-${i}`, genres: [464, 132], rank: 1e6 }));
+    e.store.tracks.set(`x:es${i}`, newTrack({ key: `x:es${i}`, title: `Corazón Partío ${i}`, artist: `Pop Z${i}`, artistId: `132-${i}`, genres: [132], rank: 1e6 }));
+  }
+  for (const t of [...e.store.tracks.values()].filter(t => t.key.startsWith('demo:')))
+    e.store.tracks.set('copy:' + t.key, { ...t, key: 'copy:' + t.key, genres: [...t.genres] });
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me.id], mood: 'Any' } });
+  for (let n = 0; n < s.planned;) {
+    const items = await e.api(`/api/session/${s.id}/next?count=2`);
+    if (!items.length) break;
+    for (const it of items) { await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me.id, vote: 'Love', reactionMs: 700 } }); n++; }
+  }
+  await e.api(`/api/profiles/${me.id}/settings`, { method: 'PUT', body: { ...me.settings, hatedGenres: [464], languages: ['en'], allowUnknownLanguage: true } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const tracks = run.playlist.map(p => e.store.tracks.get(p.key));
+  assert.ok(tracks.every(t => !t.genres.includes(464)), 'no Metal');
+  const voted = new Set(e.store.runs.at(-1).votes.map(v => v.trackKey));
+  assert.ok(!run.playlist.some(p => p.key.startsWith('x:es') && !voted.has(p.key)), 'no Spanish from the pool (sampled likes stay)');
+  const ids = tracks.map(t => `${t.artist}|${t.title}`);
+  assert.equal(new Set(ids).size, ids.length, 'no song twice');
+});
+
+test('discovery: an Apple copy of a known Deezer song is not added again', async () => {
+  const store = await AppStore.open(memoryBackend());
+  const { Discovery } = await import('../engine/discovery.js');
+  const d = new Discovery(null, store, null);
+  assert.equal(d.merge([T('dz:1', [132], '9', { artist: 'Muse', title: 'Uprising' })], []), 1);
+  assert.equal(d.merge([T('it:5', [152], 'am:2', { artist: 'Muse', title: 'Uprising (Live)' })], []), 0);
+  assert.deepEqual(store.tracks.get('dz:1').genres, [132, 152]);
+});

@@ -2,5 +2,15 @@
 
 Judge short music samples on gut instinct; get a playlist that fits your mood.
 
-This repository hosts the phone version on GitHub Pages. Right now it holds only the **phone check** (`index.html`).
-That page tests whether a phone browser can reach the music previews HookMe needs. Open the Pages address on your phone and tap **Run check**.
+**Open it:** https://kesslertomtwo.github.io/hookme/ (phone or PC). Everything runs in the browser; votes, history and the clip cache stay on the device (IndexedDB).
+**Try it offline:** https://kesslertomtwo.github.io/hookme/?demo uses a built-in demo catalog of generated tones, with its own separate storage.
+**Phone check:** https://kesslertomtwo.github.io/hookme/probe/
+
+| Path | What |
+|---|---|
+| `index.html`, `app/` | UI (from the lab's wwwroot; `api()` calls go to the in-page engine) |
+| `engine/` | Browser port of the C# server: catalog (Deezer JSONP, Apple RSS/iTunes), store (IndexedDB), taste GP + acquisition, preference model, discovery, prefetch, playlist, sessions, `api.js` routes |
+| `tests/` | `node --test tests/engine.test.mjs tests/port.test.mjs` (golden vectors from C# + behaviour tests); `python3 tests/ui/smoke_web.py` (headless phone-sized run on `?demo`) |
+| `lab/` | C# reference app, simulator and diagnostics report. See `lab/README.md` |
+
+Plan and status: `PLAN.md`, `LEDGER.md`.

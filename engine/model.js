@@ -16,6 +16,8 @@ export function norm(s) {
 // ---------- track helpers ----------
 const langCache = new Map();
 export const artistKey = t => norm(t.artist) || t.artistId || '';
+/** Same song from two sources (Apple it:, Deezer dz:) has two keys; this identity matches them. */
+export const songId = t => `${artistKey(t)}|${norm(t.title)}`;
 export function language(t) {
   const k = `${t.title}\u0001${t.album ?? ''}`;
   let l = langCache.get(k);
