@@ -12,6 +12,27 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.3: profiles on the setup screen)
+User: "there doesn't appear to be any profile support (the only option is 'Me')". Profiles existed (per-person settings, taste model, history), but adding one was hidden in the closed "Who's listening" fold.
+- Setup now opens with a row of name chips: tap to switch, "+ Add" for an inline name field. The chosen listener is remembered per device (localStorage `hookme.listener`), and the Taste screen follows it.
+- Bug found by the new UI test: a new profile was saved ~100 ms later, so an immediate reload lost it. Now `POST /api/profiles` awaits `saveAll()`, and the page flushes pending saves on `visibilitychange` (hidden) and `pagehide`.
+- `tests/ui/profiles.py`: add Maya → reload keeps Maya selected → a run trains Maya only ("Me" still empty).
+
+### User's order (2026-12-15 20:28), in this sequence
+1. ~~Profiles~~ (done, 2.3).
+2. **Spotify export (next).**
+   - Plan: Authorization Code + PKCE in the page (no secret), redirect URI `https://kesslertomtwo.github.io/HookMe/`, scope `playlist-modify-private`.
+   - Match by `isrc:` search first (exact), then artist + track.
+   - Create a private playlist, add 100 URIs per call.
+   - User creates a Spotify developer app and adds himself (and family) under User Management, since dev-mode apps are allowlist-only.
+   - **Check Spotify's current developer-mode rules with a web search first** (they tightened in 2025).
+   - Write a SPOTIFY_SETUP.md like YOUTUBE_SETUP.md; test with a fake Spotify at the network level, like youtube_flow.py.
+3. Kids mode: full-screen big buttons, clean + Kids forced, short runs.
+4. Quick-start seeds ("name 3 artists you like").
+5. Undo last vote.
+6. Share a playlist as a link (state in the URL hash, no server).
+7. Two phones anywhere (relay; needs the user's Cloudflare account).
+
 ## Status (2026-12-15, web 2.2: "Clean lyrics only", on by default; blind off by default)
 The user's 4-year-old daughter made the calls in a run and enjoyed it. A playlist had earlier included "Smack My Bitch Up" via "More from The Prodigy".
 - Tracks carry `explicit` (true/false/null) + `explicitChecked`. Deezer: `explicit_lyrics` from every listing and /track. Apple's legacy RSS has no flag, so `RegionalCatalog.explicitOf` looks the song up on Deezer search, then iTunes Search (`trackExplicitness`).
@@ -460,10 +481,11 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 18:45 (web 2.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
+Updated 2026-12-15 20:40 (web 2.3). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
-| Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
+| Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py incl. profiles.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
+| User's 20-item enhancement menu (2026-12-15 20:07) and his order (see web 2.3 status) | **needed** |
 | lab/: C# reference app + simulator. Several web fixes are not mirrored there (see "Lab divergence" notes in web 1.0–1.3) | **needed** (algorithm reference; no new user features) |
 | User's phone/PC traces and CSV from 2026-12-15 (hookme-trace-…1657.jsonl, …1746.jsonl, HookMe_2026-12-15_1653.csv) | reference only (findings summarised in web 1.1–1.3) |
 | User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people; "not this one" must never mean "genre is good" (blind mode; people are loath to reject genres); preload on page open; nicer design without losing speed; keep improving autonomously | **needed** (recorded in the status sections) |

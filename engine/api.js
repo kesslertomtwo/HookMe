@@ -91,11 +91,12 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       };
     }],
     ['GET', /^\/api\/genres$/, () => discovery.genres()],
-    ['POST', /^\/api\/profiles$/, b => {
+    ['POST', /^\/api\/profiles$/, async b => {
       const name = String(b?.name ?? '').trim();
       if (name.length < 1 || name.length > 40) throw bad('Name must be 1–40 characters');
       const p = { id: uid(), name, settings: defaultSettings(), avgDecisionMs: 1500, runs: 0 };
-      store.profiles.push(p); store.saveSoon(100);
+      store.profiles.push(p);
+      await store.saveAll();   // a new person must survive an immediate reload
       return p;
     }],
     ['PUT', /^\/api\/profiles\/([^/]+)\/settings$/, (b, [id]) => {

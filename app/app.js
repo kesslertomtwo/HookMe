@@ -78,14 +78,41 @@ async function refreshState() {
   if ($('#ytClientId') && document.activeElement !== $('#ytClientId')) $('#ytClientId').value = state.youtube?.clientId ?? '';
 }
 
+// The listener is remembered on this device (a family shares a phone: each person's votes train their own taste).
+const LAST = 'hookme.listener';
+const remember = id => { try { localStorage.setItem(LAST, id); } catch { /* private mode */ } };
 function renderProfiles() {
   const opts = state.profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  const keep1 = $('#p1').value, keep2 = $('#p2').value;
+  let keep1 = $('#p1').value;
+  const keep2 = $('#p2').value;
+  if (!keep1) { try { keep1 = localStorage.getItem(LAST) ?? ''; } catch { keep1 = ''; } }
   $('#p1').innerHTML = opts; $('#p2').innerHTML = opts;
-  if (keep1) $('#p1').value = keep1;
-  if (keep2) $('#p2').value = keep2; else if (state.profiles[1]) $('#p2').value = state.profiles[1].id;
+  if (keep1 && state.profiles.some(p => p.id === keep1)) $('#p1').value = keep1;
+  if (keep2) $('#p2').value = keep2; else if (state.profiles[1]) $('#p2').value = state.profiles.find(p => p.id !== p1())?.id ?? state.profiles[1].id;
   settings = structuredClone(profile(p1()).settings);
+  renderWho();
 }
+function renderWho() {
+  $('#whoChips').innerHTML = state.profiles.map(p => `<button class="whoChip" data-id="${esc(p.id)}" aria-pressed="${p.id === p1()}">${esc(p.name)}</button>`).join('')
+    + '<button class="whoChip add" id="whoNew" aria-label="Add a person">+ Add</button>';
+  $('#whoChips').querySelectorAll('.whoChip[data-id]').forEach(b => b.onclick = () => {
+    if (b.dataset.id === p1()) return;
+    $('#p1').value = b.dataset.id; $('#p1').onchange();
+  });
+  $('#whoNew').onclick = () => { $('#whoAdd').hidden = false; $('#whoChips').hidden = true; $('#whoName').focus(); };
+}
+$('#whoCancel').onclick = () => { $('#whoAdd').hidden = true; $('#whoChips').hidden = false; };
+$('#whoAdd').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('#whoName').value.trim();
+  if (!name) return;
+  try {
+    const p = await api('/api/profiles', { method: 'POST', body: { name } });
+    state.profiles.push(p);
+    $('#whoName').value = ''; $('#whoAdd').hidden = true; $('#whoChips').hidden = false;
+    renderProfiles(); $('#p1').value = p.id; $('#p1').onchange();
+  } catch (err) { alertBox(err.message); }
+};
 
 function renderMoods() {
   $('#moods').innerHTML = MOODS.map(([id, name, sub]) =>
@@ -187,7 +214,11 @@ function saveSoon() {
   }, 400);
 }
 
-$('#p1').onchange = () => { settings = structuredClone(profile(p1()).settings); renderSettings(); warmSoon(); };
+$('#p1').onchange = () => {
+  remember(p1());
+  if ($('#p2').value === p1()) $('#p2').value = state.profiles.find(p => p.id !== p1())?.id ?? '';
+  settings = structuredClone(profile(p1()).settings); renderSettings(); renderWho(); refreshState(); warmSoon();
+};
 $('#modeSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $('#modeSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
@@ -833,6 +864,10 @@ document.querySelectorAll('.diagBtn').forEach(b => b.onclick = async () => {
   const d = new Date(), pad = n => String(n).padStart(2, '0');
   download(`hookme-trace-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.jsonl`, 'application/x-ndjson', engine.store.logs.join('\n') + '\n');
 });
+
+// Leaving or backgrounding the page (phones kill background tabs): write pending changes now.
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') engine?.store.saveAll(); });
+addEventListener('pagehide', () => engine?.store.saveAll());
 
 // ---------- installable app: the shell is cached on the device (sw.js); updates apply on the setup screen ----------
 let swReg = null;
