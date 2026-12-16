@@ -30,6 +30,18 @@ jobs:
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; echo "::notice::Cloudflare secrets not set yet: tests ran, deploy skipped."; fi
+      - name: Check the token and account (prints no secrets)
+        if: steps.secrets.outputs.ok == 'true'
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          api() { curl -s -H "Authorization: Bearer $TOKEN" "https://api.cloudflare.com/client/v4$1"; }
+          echo "Account ID secret: ${#ACCOUNT} characters (should be 32), hex only: $(echo "$ACCOUNT" | grep -qE '^[0-9a-f]{32}$' && echo yes || echo NO)"
+          echo "User token verify:    $(api /user/tokens/verify | jq -c '{success, status: .result.status, errors: [.errors[]?.message]}')"
+          echo "Account token verify: $(api /accounts/$ACCOUNT/tokens/verify | jq -c '{success, status: .result.status, errors: [.errors[]?.message]}')"
+          echo "Accounts this token can see:"; api /accounts | jq -r '.result[]? | "  \(.name)  id starts \(.id[0:6])  matches the secret: \(.id == env.ACCOUNT)"'
+          echo "Workers subdomain: $(api /accounts/$ACCOUNT/workers/subdomain | jq -c '{success, subdomain: .result.subdomain, errors: [.errors[]?.message]}')"
       - name: Deploy
         if: steps.secrets.outputs.ok == 'true'
         uses: cloudflare/wrangler-action@v3
