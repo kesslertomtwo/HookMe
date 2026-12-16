@@ -16,6 +16,7 @@
   <h1 class="wordmark">HookMe</h1>
   <nav>
     <button class="link" data-go="setup">New run</button>
+    <button class="link" data-go="taste">Taste</button>
     <button class="link" data-go="history">History</button>
   </nav>
   <p id="cacheLine" class="muted"></p>
@@ -186,6 +187,20 @@
     <textarea id="fbNote" rows="2" maxlength="1000" placeholder="Anything else? e.g. &quot;too much reggaeton after one reggae like&quot;"></textarea>
     <div class="actions"><button id="fbSave">Save feedback</button>
       <button class="ghost diagBtn">Export diagnostics</button><span id="fbMsg" class="muted"></span></div>
+  </div>
+</section>
+
+<!-- TASTE: what HookMe has learned -->
+<section id="taste" class="screen" hidden>
+  <h2 id="tasteTitle">What HookMe has learned</h2>
+  <p id="tasteMeta" class="muted"></p>
+  <div class="tasteGrid">
+    <div><h3>Landing with you</h3><ol id="tasteLoved" class="bars"></ol>
+      <h3>Artists you love</h3><p id="tasteArtists" class="artists"></p></div>
+    <div><h3>Not for you right now</h3>
+      <p class="muted">HookMe plays these less after a run of "not this one". Changed your mind? Give one another chance and it starts fresh.</p>
+      <ol id="tasteDisliked" class="bars"></ol>
+      <h3>Your runs</h3><ol id="tasteRuns" class="runbars"></ol></div>
   </div>
 </section>
 

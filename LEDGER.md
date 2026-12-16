@@ -12,6 +12,15 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.0: "Taste" screen)
+- Nav → **Taste** (`GET /api/taste/{profile}`):
+  - "Landing with you": genre belief bars.
+  - "Artists you love": `topArtists`.
+  - "Not for you right now": disliked or explicitly killed genres, each with **Give it another chance** (`POST /api/taste/{profile}/forgive` → `PreferenceModel.forgiveGenre`: clears that genre's beliefs in all moods and its kill weight; the background restock picks it up again).
+  - "Your runs": likes / votes per run (skips excluded), last 20.
+- Fits the user's stance (people are loath to reject whole genres): the soft "turned down" state is now visible and reversible in one tap.
+- Tests 51/51 node; screenshots checked.
+
 ## Status (2026-12-15, web 1.9: YouTube playlists from the web app)
 - `engine/youtube.js` ports YouTube.cs: `scoreOfficial` / `pickOfficial` (Topic > VEVO > artist channel; covers/karaoke/live/... penalised; HTML entities decoded), quota ledger by Pacific day in `store.youtube.quota`, matches cached in `store.ytMatches`, private playlist, songs with no official upload listed and skipped.
 - Sign-in: Google Identity Services token flow in the page (`initTokenClient`, scope youtube). A 1-hour access token lives in memory only: no client secret, no refresh token, so no 7-day expiry problem. The GIS script loads only on the results screen when a client ID is set, so the pop-up opens straight from the tap.

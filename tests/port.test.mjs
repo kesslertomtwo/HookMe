@@ -698,3 +698,32 @@ test('YouTube export refuses when the day\'s quota would not cover it, and says 
   e.store.youtube.quota = { day: pacificDay(), used: 9000 };
   await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /needs about \d+ YouTube quota units; 1000 left/);
 });
+
+// ---------- web 2.0: what HookMe has learned ----------
+test('taste view: loved and turned-down genres, artists, per-run likes; "another chance" clears a genre', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  let pop = 0;
+  for (let n = 0; n < s.planned;) {
+    const items = await e.api(`/api/session/${s.id}/next?count=4`);
+    if (!items.length) break;
+    for (const it of items) {
+      n++;
+      const vote = it.genres.includes('Pop') ? 'Love' : it.genres.includes('Metal') ? 'KillGenre' : 'NotThis';
+      if (vote === 'Love') pop++;
+      await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote, reactionMs: 900 } });
+    }
+  }
+  await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const t = await e.api(`/api/taste/${me}`);
+  assert.equal(t.runs.length, 1); assert.equal(t.runs[0].likes, pop);
+  if (pop > 0) { assert.equal(t.genres[0].name, 'Pop'); assert.equal(t.genres[0].state, 'loved'); assert.ok(t.artists.length > 0); }
+  const low = t.genres.find(g => g.state === 'disliked' || g.state === 'killed');
+  assert.ok(low, 'something was turned down');
+  await e.api(`/api/taste/${me}/forgive`, { method: 'POST', body: { genre: low.id } });
+  const after = await e.api(`/api/taste/${me}`);
+  assert.ok(!after.genres.some(g => g.id === low.id), 'starts fresh');
+  assert.ok(!e.store.model(me).sunk(low.id));
+  await assert.rejects(e.api(`/api/taste/nobody`), e2 => e2.status === 404);
+});

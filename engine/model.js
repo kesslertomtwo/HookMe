@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '1.9-web';
+export const VERSION = '2.0-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -202,6 +202,12 @@ export class PreferenceModel {
     for (const g of Object.keys(this.genreKills)) { this.genreKills[g] *= factor; if (this.genreKills[g] < 0.05) delete this.genreKills[g]; }
   }
   genreMean(g) { const [a, b] = this.blended(Mood.Any, `g:${g}`); return a / (a + b); }
+  /** Forget everything learned about a genre (beliefs and explicit kills): "give it another chance". */
+  forgiveGenre(g) {
+    for (const d of Object.values(this.contexts)) delete d[`g:${g}`];
+    delete this.genreKills[g];
+  }
+
   /** Liked artists by key, strongest first: [{artistKey, mean, evidence}]. */
   topArtists(mood, n) {
     const ids = new Set();

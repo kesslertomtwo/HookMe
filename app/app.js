@@ -54,6 +54,7 @@ const buzz = ms => { try { navigator.vibrate?.(ms); } catch {} };
 function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
   if (id === 'history') loadHistory();
+  if (id === 'taste') loadTaste();
   if (id === 'join') renderJoin();
   if (id === 'setup') { warmSoon(); applyUpdate(); }
 }
@@ -772,6 +773,28 @@ $('#ytClientForm').onsubmit = async e => {
     ytToken = null; await refreshState();
   } catch (err) { $('#ytClientMsg').textContent = err.message; }
 };
+
+// ---------- taste ----------
+async function loadTaste() {
+  const pid = p1() || state.profiles[0].id, t = await api(`/api/taste/${encodeURIComponent(pid)}`);
+  $('#tasteTitle').textContent = state.profiles.length > 1 ? `What HookMe has learned about ${t.name}` : 'What HookMe has learned';
+  $('#tasteMeta').textContent = t.votes ? `From ${t.votes} gut calls.` : 'Nothing yet. Every vote teaches it something.';
+  const bar = g => `<li><span class="name">${esc(g.name)}</span><span class="bar"><i style="width:${Math.round(g.mean * 100)}%"></i></span><span class="pct">${Math.round(g.mean * 100)}%</span>`;
+  const liked = t.genres.filter(g => g.state === 'loved' || (g.state === 'neutral' && g.mean >= 0.5));
+  $('#tasteLoved').innerHTML = liked.map(g => bar(g) + '</li>').join('') || '<li class="muted">No clear favourites yet.</li>';
+  const low = t.genres.filter(g => g.state === 'disliked' || g.state === 'killed').reverse();
+  $('#tasteDisliked').innerHTML = low.map(g => bar(g) + `<button class="link chance" data-g="${g.id}">Give it another chance</button></li>`).join('')
+    || '<li class="muted">Nothing turned down. Genres you set to "never" stay in Genres.</li>';
+  $('#tasteDisliked').querySelectorAll('.chance').forEach(b => b.onclick = async () => {
+    await api(`/api/taste/${encodeURIComponent(pid)}/forgive`, { method: 'POST', body: { genre: +b.dataset.g } });
+    warm = null; loadTaste();
+  });
+  $('#tasteArtists').innerHTML = t.artists.map(a => `<span>${esc(a.name)}</span>`).join('') || '<span class="muted">Love a few songs and they show up here.</span>';
+  const max = Math.max(1, ...t.runs.map(r => r.votes));
+  $('#tasteRuns').innerHTML = t.runs.map(r => `<li title="${r.likes} of ${r.votes} liked"><span class="date">${new Date(r.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
+    <span class="bar"><i style="width:${100 * r.votes / max}%"><b style="width:${r.votes ? 100 * r.likes / r.votes : 0}%"></b></i></span><span class="pct">${r.likes}/${r.votes}</span></li>`).join('')
+    || '<li class="muted">No runs yet.</li>';
+}
 
 // ---------- history ----------
 async function loadHistory() {

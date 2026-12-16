@@ -1,7 +1,7 @@
 // In-browser stand-in for the C# server (Program.cs): the same /api routes, answered by the engine, so the UI
 // moves over almost unchanged. createEngine() wires store, catalog, discovery, cache, prefetcher and sessions.
 import { KNOWN } from './lang.js';
-import { VERSION, defaultSettings, cleanSettings, pairKey, HOOK_NAMES, HookTuning, VOTES, MOODS, clamp, PreferenceModel } from './model.js';
+import { VERSION, defaultSettings, cleanSettings, pairKey, HOOK_NAMES, HookTuning, VOTES, MOODS, clamp, PreferenceModel, GLOBAL, Mood, dislikedGenres, isPositive } from './model.js';
 import { AppStore } from './store.js';
 import { DeezerCatalog, AppleCharts, RegionalCatalog, ItunesPreviews } from './catalog.js';
 import { Discovery, ContextSignals } from './discovery.js';
@@ -158,6 +158,30 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     }],
     ['POST', /^\/api\/runs\/([^/]+)\/feedback$/, (b, [id]) => runView(sessions.feedback(id, b?.tags ?? [], b?.note))],
     ['POST', /^\/api\/clientlog$/, b => { store.log('client', { kind: b?.kind ?? 'error', msg: b?.msg, ms: b?.ms, key: b?.key }); store.saveSoon(); return null; }],
+    ['GET', /^\/api\/taste\/([^/]+)$/, async (_, [id]) => {
+      store.profile(id);
+      const m = store.model(id), names = await genreNames(), disliked = dislikedGenres([m]), hated = store.profile(id).settings.hatedGenres;
+      const genres = Object.keys(m.contexts[GLOBAL] ?? {}).filter(f => f.startsWith('g:')).map(f => {
+        const g = +f.slice(2), [a, b] = m.blended(Mood.Any, f);
+        return { id: g, name: names.get(g) ?? `Genre ${g}`, mean: a / (a + b), evidence: a + b - 2,
+          state: hated.includes(g) ? 'never' : m.sunk(g) ? 'killed' : disliked.has(g) ? 'disliked' : a / (a + b) >= 0.6 && a + b - 2 >= 1 ? 'loved' : 'neutral' };
+      }).filter(x => x.evidence >= 0.5).sort((x, y) => y.mean - x.mean);
+      const artists = m.topArtists(Mood.Any, 12).map(x => ({ name: m.artistNames[x.artistKey] ?? x.artistKey, mean: x.mean }));
+      const runs = store.runs.filter(r => r.profileIds.includes(id)).map(r => {
+        const mine = r.votes.filter(v => v.profileId === id && v.vote !== 'Skip');
+        return { id: r.id, startedAt: r.startedAt, votes: mine.length, likes: mine.filter(v => isPositive(v.vote)).length };
+      }).filter(r => r.votes > 0).slice(-20);
+      return { name: store.profile(id).name, votes: m.seen.size, genres, artists, runs };
+    }],
+    ['POST', /^\/api\/taste\/([^/]+)\/forgive$/, (b, [id]) => {
+      store.profile(id);
+      const g = +b?.genre;
+      if (!Number.isInteger(g)) throw bad('Which genre?');
+      store.model(id).forgiveGenre(g);
+      store.log('forgive', { profile: id, genre: g });
+      store.saveSoon(100); prefetcher.kick();
+      return null;
+    }],
     ['PUT', /^\/api\/youtube\/client$/, b => { youtube.setClientId(b?.clientId); store.saveSoon(100); return { clientId: youtube.clientId }; }],
     ['GET', /^\/api\/runs\/([^/]+)\/youtube\/estimate$/, (_, [id]) => ({ cost: youtube.estimate(findRun(id).playlist), left: youtube.quotaLeft() })],
     ['POST', /^\/api\/runs\/([^/]+)\/youtube$/, async (b, [id]) => {

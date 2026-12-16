@@ -169,3 +169,24 @@ input.code{font:900 36px/1 var(--poster);letter-spacing:12px;text-align:center;w
 }
 code{font:600 13px/1.4 ui-monospace,Consolas,monospace;background:var(--stock-2);padding:1px 6px;border-radius:6px;overflow-wrap:anywhere}
 .ytForm{display:flex;flex-direction:column;gap:6px}.ytForm label{font-size:14px;color:var(--mute)}.ytForm .row{margin:0}
+
+/* ---------- taste ---------- */
+.tasteGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 40px}
+@media(max-width:820px){.tasteGrid{grid-template-columns:minmax(0,1fr)}}
+.tasteGrid h3{margin-top:22px}
+.bars,.runbars{list-style:none;padding:0;margin:0}
+.bars li,.runbars li{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) 3.2em;gap:10px;align-items:center;padding:6px 0}
+.bars li .chance{grid-column:1/-1;justify-self:start;padding:0 0 4px;min-height:32px;color:var(--sun)}
+.bars .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bars .bar,.runbars .bar{height:14px;background:var(--stock-2);border-radius:7px;overflow:hidden}
+.bars .bar i{display:block;height:100%;background:var(--pink);border-radius:7px}
+#tasteDisliked .bar i{background:var(--stock-3)}
+.runbars .bar i{display:block;height:100%;background:var(--stock-3);border-radius:7px;overflow:hidden}
+.runbars .bar b{display:block;height:100%;background:var(--sun)}
+.pct,.date{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.runbars li{grid-template-columns:4.5em minmax(0,1fr) 3.2em}
+.artists{display:flex;flex-wrap:wrap;gap:8px 14px;margin:0;font:800 26px/1.1 var(--poster)}
+.artists span:nth-child(3n+1){color:var(--sun)}
+.bars li.muted,.runbars li.muted{display:block}
+.artists .muted{font:400 14px/1.5 system-ui,sans-serif;color:var(--mute)}
+.bars li .chance{font-size:13px;min-height:30px;padding:0 0 2px;margin-top:-6px}
