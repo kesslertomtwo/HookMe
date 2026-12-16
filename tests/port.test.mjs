@@ -968,3 +968,23 @@ test('share link: round trip, compact enough for a text message, garbage rejecte
   assert.equal(seeds.length, 3); assert.deepEqual(seeds[0], { id: '1000', name: 'Artist 0 & Friends' }, 'most songs first');
   assert.deepEqual(cleanSettings({ seedArtists: seeds }, ['en']).seedArtists, seeds, 'valid as seed artists');
 });
+
+// ---------- web 2.8: 10 more songs on a finished playlist ----------
+test('10 more: appends new songs, keeps the first ones in place, no duplicates, no network', async () => {
+  let calls = 0;
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=6`))
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: it.genres.includes('Pop') ? 'Love' : 'NotThis', reactionMs: 900 } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const orig = e.catalog.artistTop.bind(e.catalog); e.catalog.artistTop = async (...a) => { calls++; return orig(...a); };
+  const more = await e.api(`/api/runs/${run.id}/more`, { method: 'POST', body: { count: 10 } });
+  assert.equal(more.added, 10); assert.equal(more.playlist.length, run.playlist.length + 10);
+  assert.deepEqual(more.playlist.slice(0, run.playlist.length).map(p => p.key), run.playlist.map(p => p.key), 'the first songs stay put');
+  const ids = more.playlist.map(p => `${p.artist}|${p.title}`.toLowerCase());
+  assert.equal(new Set(ids).size, ids.length, 'no song twice');
+  assert.equal(calls, 0, 'no network');
+  assert.ok(more.playlist.slice(-10).every(p => typeof p.why === 'string' && p.why.length > 0), 'every new song says why');
+  assert.equal((await e.api(`/api/runs/${run.id}`)).playlist.length, run.playlist.length + 10, 'kept');
+});

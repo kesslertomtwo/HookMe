@@ -154,6 +154,9 @@ h3{font:800 24px/1 var(--poster);margin:0 0 10px}
 .tracks .links{display:flex;gap:6px}
 .tracks .links a{color:var(--paper);font-size:13px;font-weight:600;text-decoration:none;padding:4px 10px;border-radius:999px;box-shadow:inset 0 0 0 2px var(--stock-3)}
 .tracks .links a:hover{box-shadow:inset 0 0 0 2px var(--sun)}
+.tracks .links .pv{background:none;color:var(--sun);font-size:13px;font-weight:700;padding:4px 12px;min-height:0;border-radius:999px;box-shadow:inset 0 0 0 2px var(--sun)}
+.tracks .links .pv.on{background:var(--sun);color:var(--sun-ink)}
+.tracks .links .pv:disabled{color:var(--mute);box-shadow:inset 0 0 0 2px var(--stock-3)}
 .runs{list-style:none;padding:0}.runs li{padding:14px 0;border-bottom:2px solid var(--stock-2)}
 .runs button{background:none;color:var(--paper);padding:0;text-align:left;min-height:auto;font:800 24px/1.1 var(--poster)}
 .feedback{margin-top:28px;border-top:2px solid var(--stock-3);padding-top:16px}

@@ -1,5 +1,5 @@
 // Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
-import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL } from './model.js';
+import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL, songId } from './model.js';
 import { pick, overlap, GenreWindow } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
@@ -197,6 +197,27 @@ export class SessionService {
     if (vote !== 'Skip' && reactionMs > 0) p.avgDecisionMs = 0.9 * p.avgDecisionMs + 0.1 * Math.min(reactionMs, 15000);
     s.run.votes.push({ trackKey: key, profileId, vote, reactionMs, at: new Date().toISOString(), play });
     st.log('vote', { run: s.run.id, key, profile: profileId, vote, rt: reactionMs, at: play?.offset, picker: play?.picker, replays: play?.replays || undefined });
+  }
+
+  /**
+   * "10 more" on a finished playlist (web 2.8): ranks again with the votes as they stand and appends the best songs
+   * not already on it. No network: songs fetched for the playlist are already in the store. Returns the run.
+   */
+  async more(runId, n = 10, genreNames = new Map()) {
+    const st = this.store, run = st.runs.find(r => r.id === runId);
+    if (!run) throw err('Unknown run', 404);
+    const s = { run, profileIds: run.profileIds.filter(id => st.profiles.some(p => p.id === id)), mood: run.mood };
+    if (!s.profileIds.length) throw err('The listener of this run is gone', 409);
+    const settings = { ...this.settings(s), playlistLength: run.playlist.length + n };
+    const taste = s.profileIds.map(p => this.taste.build(p, run.mood));
+    const none = { done: Promise.resolve(), expansion: new Map(), seeds: [] };
+    const ranked = await this.builder.build(run, this.models(s), settings, genreNames, taste, this.taste.itemOf, none);
+    const have = new Set(run.playlist.map(p => songId(p.track)));
+    const extra = ranked.filter(i => !have.has(songId(i.track))).slice(0, n);
+    run.playlist.push(...extra);
+    st.log('more', { run: run.id, added: extra.length });
+    st.saveSoon(300);
+    return { run, added: extra.length };
   }
 
   /** Votes that can be taken back, newest last. Each snapshot holds only what one vote can change. */

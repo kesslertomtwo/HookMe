@@ -142,6 +142,14 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       return null;
     }],
     ['POST', /^\/api\/clip-offset$/, b => { cache.setOffset(b.key, +b.offset || 0); return null; }],
+    // Results screen: hear a playlist song before exporting (downloads its preview if it isn't cached).
+    ['POST', /^\/api\/preview\/(.+)$/, async (b, [key]) => {
+      const t = store.tracks.get(key);
+      if (!t) throw bad('Unknown song', 404);
+      if (!await cache.ensure(t, typeof b?.country === 'string' ? b.country : 'US')) throw bad('No preview for this song', 404);
+      return { clipUrl: 'clip:' + key, offset: store.clips.get(key)?.bestOffsetSec ?? null };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/more$/, async (b, [id]) => { const r = await sessions.more(id, clamp(Math.round(+(b?.count ?? 10)) || 10, 1, 50), await genreNames()); return { ...runView(r.run), added: r.added }; }],
     ['POST', /^\/api\/session\/([^/]+)\/undo$/, (b, [id]) => sessions.undo(id, String(b?.key ?? ''))],
     ['POST', /^\/api\/session\/([^/]+)\/playoff$/, async (_, [id]) => {
       const nm = await genreNames();

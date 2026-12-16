@@ -53,6 +53,7 @@ const buzz = ms => { try { navigator.vibrate?.(ms); } catch {} };
 
 // ---------- setup ----------
 function show(id) {
+  stopPreview?.();
   document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
   if (id !== 'shared' && location.hash.startsWith(SHARE_PREFIX)) history.replaceState(null, '', location.pathname + location.search);
   if (id === 'history') loadHistory();
@@ -788,7 +789,8 @@ function renderResult(r) {
   $('#resultMeta').textContent = `${when} · mood: ${MOODS.find(m => m[0] === r.mood)?.[1] ?? r.mood}`;
   $('#tracks').innerHTML = r.playlist.map(t => `
     <li><div><b>${esc(t.title)}</b> — ${esc(t.artist)}<div class="why">${esc(t.why)}</div></div>
-      <div class="links"><a href="${esc(t.youtube)}" target="_blank" rel="noopener">YouTube</a><a href="${esc(t.amazon)}" target="_blank" rel="noopener">Amazon</a></div></li>`).join('');
+      <div class="links"><button class="pv" data-k="${esc(t.key)}" aria-label="Play ${esc(t.title)}">Play</button><a href="${esc(t.youtube)}" target="_blank" rel="noopener">YouTube</a><a href="${esc(t.amazon)}" target="_blank" rel="noopener">Amazon</a></div></li>`).join('');
+  $('#tracks').querySelectorAll('.pv').forEach(b => b.onclick = () => preview(b));
   $('#exportMsg').hidden = true;
   renderFeedback(r);
   if (state?.youtube?.hasClient) loadGis().catch(() => {});
@@ -834,6 +836,45 @@ async function copyText(text, done = 'Copied.') {
 }
 const listText = list => list.map((t, i) => `${i + 1}. ${t.artist} – ${t.title}`).join('\n');
 $('#copyBtn').onclick = async () => note(await copyText(listText(run.playlist)) ?? 'Copy failed; select the list and copy it manually.');
+
+// ---------- 10 more songs (web 2.8) ----------
+$('#moreBtn').onclick = async () => {
+  $('#moreBtn').disabled = true;
+  try {
+    const r = await api(`/api/runs/${run.id}/more`, { method: 'POST', body: { count: 10 } });
+    renderResult(r);
+    note(r.added === 0 ? 'No more songs fit this run. A new run finds fresh ones.'
+      : `Added ${r.added} songs at the end.${r.youTubeLeft > 0 ? ' Tap <b>Finish YouTube playlist</b> to add them to your YouTube copy too.' : ''}`);
+    $('#tracks li:nth-last-child(' + Math.max(1, r.added) + ')')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  } catch (e) { note(esc(e.message)); }
+  finally { $('#moreBtn').disabled = false; }
+};
+
+// ---------- hear a playlist song (web 2.8) ----------
+let pv = null;   // { btn, src }
+function stopPreview() {
+  if (!pv) return;
+  try { pv.src?.stop(); } catch { /* already ended */ }
+  pv.btn.textContent = 'Play'; pv.btn.classList.remove('on'); pv = null;
+}
+async function preview(btn) {
+  const same = pv?.btn === btn;
+  stopPreview();
+  if (same) return;   // second tap stops it
+  const mine = pv = { btn, src: null };
+  btn.textContent = '…'; btn.classList.add('on');
+  try {
+    const a = audio(); a.resume();
+    const r = await api(`/api/preview/${encodeURIComponent(btn.dataset.k)}`, { method: 'POST', body: { country: settings.country } });
+    const buf = await a.decodeAudioData(await clipBuffer(r.clipUrl));
+    if (pv !== mine) return;   // another song was tapped meanwhile
+    const src = a.createBufferSource(); src.buffer = buf; src.connect(a.destination);
+    // Start a little before the hook, so the song is recognisable at once.
+    src.start(0, Math.max(0, Math.min((r.offset ?? 0) - 2, buf.duration - 5)));
+    src.onended = () => { if (pv === mine) stopPreview(); };
+    mine.src = src; btn.textContent = 'Stop';
+  } catch (e) { if (pv === mine) { stopPreview(); btn.textContent = 'No preview'; btn.disabled = true; } }
+}
 
 // ---------- share a playlist as a link (web 2.7) ----------
 $('#shareBtn').onclick = async () => {

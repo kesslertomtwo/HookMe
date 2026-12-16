@@ -12,6 +12,12 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.8: hear playlist songs; 10 more songs)
+- Results: each song has a **Play** pill (`POST /api/preview/{key}` → `cache.ensure` downloads the preview if it isn't cached → `clip:` URL + hook offset). Starts 2 s before the hook; a second tap stops; tapping another song switches; leaving the screen stops. No preview → the pill says so and disables.
+- Results: **10 more songs** (`POST /api/runs/{id}/more { count }` → `SessionService.more`): ranks again with the current votes, from songs already in the store (no network: an empty `gathering` is passed), appends the best 10 not already on the list (songId dedupe). The first songs stay in place. If the run is on YouTube, `youTubeLeft` grows and **Finish YouTube playlist** adds them to the same playlist.
+- Bug caught by the UI test: `build()`'s `names` argument is the *genre-name Map* (for "why" lines), not listener names. The engine test now asserts every new song has a why line.
+- Tests 60/60 node; share.py covers preview + 10 more.
+
 ## Status (2026-12-15, web 2.7: share a playlist as a link)
 - Results → **Share link**: `engine/share.js` packs `{ v:1, t, b, m, at, s:[[artist, title, artistId]] }` as deflate-raw + base64url in `#p=z…` (fallback `#p=j…` without CompressionStream). The list lives in the fragment, so nothing is uploaded and no server is needed. 30 demo songs → 567-character URL. On a phone it opens the share sheet (`navigator.share`); elsewhere it copies the link (or shows it in a box to copy).
 - Opening a link → **shared** screen: who/title/date, songs with YouTube/Amazon search links, Copy as text, and **Find my own version**: sets the listener's seed artists (`shareSeeds`: up to 5 most-heard artists; Apple `am:` ids resolve by name) and goes to setup with a note. This is the invite loop from the 250K discussion: every shared list is a door to the app.
@@ -55,6 +61,10 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 - Setup now opens with a row of name chips: tap to switch, "+ Add" for an inline name field. The chosen listener is remembered per device (localStorage `hookme.listener`), and the Taste screen follows it.
 - Bug found by the new UI test: a new profile was saved ~100 ms later, so an immediate reload lost it. Now `POST /api/profiles` awaits `saveAll()`, and the page flushes pending saves on `visibilitychange` (hidden) and `pagehide`.
 - `tests/ui/profiles.py`: add Maya → reload keeps Maya selected → a run trains Maya only ("Me" still empty).
+
+### The 20-item enhancement menu (offered 2026-12-15 ~20:07; recorded here 21:55 because it was missing)
+Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 7 ten more (2.8), 10 preview on results (2.8), 12 share link (2.7). 4 haptics already existed (`buzz`).
+Open: 6 decade steering (S) · 8 presets ("Car with kids", "Workout") (S) · 9 "More like this" mid-run, long-press (M) · 11 two phones anywhere, relay (L, needs Cloudflare) · 13 match card image after a duo run (M) · 14 auto-sync between devices (L, Cloudflare) · 15 auto-export to YouTube after each run (S) · 16 play in YouTube Music without saving (S; needs video ids, so only for matched songs) · 17 Wi-Fi-only downloads (S; Network Information API is Chrome-Android only) · 18 lock-screen/headset controls via Media Session (M) · 19 fingerprint calibration in the browser (M) · 20 in-app diagnostics summary (S).
 
 ### User's order (2026-12-15 20:28), in this sequence
 **21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
