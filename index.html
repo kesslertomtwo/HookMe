@@ -39,7 +39,7 @@
     <div class="go">
       <p id="plan" class="plan"></p>
       <button id="startBtn" class="big">Start listening</button>
-      <p class="keys">H hooked me, ↑ love, → keep, ← not this one, ↓ not this genre, space to replay</p>
+      <p class="keys">H hooked me, ↑ love, → keep, ← not this one, ↓ not this genre, space to replay, Z to undo</p>
     </div>
   </div>
 
@@ -119,7 +119,8 @@
     <div class="bar"><div id="progress"></div></div>
     <div id="voteRows"></div>
     <p class="muted" id="playHint"></p>
-    <button id="finishEarly" class="link">Finish now and build the playlist</button>
+    <div class="playLinks"><button id="undoBtn" class="link" hidden>Undo last vote</button>
+    <button id="finishEarly" class="link">Finish now and build the playlist</button></div>
   </div>
 </section>
 

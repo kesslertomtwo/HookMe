@@ -929,3 +929,26 @@ test('quick start: named artists are searched, fetched with their neighbours, st
   for (let i = 0; i < 6; i++) got += (await ss.next(s.run.id, 2, new Map())).filter(x => isSeed(store.tracks.get(x.key))).length;
   assert.ok(got >= 3, `seed samples in the first 12: ${got}`);
 });
+
+// ---------- web 2.6: undo the last vote ----------
+test('undo: the last sample\'s votes are taken back exactly (beliefs, kills, hook tuning, timing, hook marks), up to 5 deep', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'HighBright' } });
+  const items = await e.api(`/api/session/${s.id}/next?count=8`);
+  const vote = (it, v) => e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: v, reactionMs: 700, offset: 3, picker: 'v2', features: it.features } });
+  await vote(items[0], 'Love'); await vote(items[1], 'NotThis');
+  const snap = () => JSON.stringify([e.store.model(me).toJSON(), e.store.profile(me).avgDecisionMs, e.store.hookMarks]);
+  const before = snap(), votesBefore = e.store.runs.length;
+  const kinds = ['Hooked', 'KillGenre', 'Keep', 'Skip', 'Love'];
+  for (let i = 0; i < 5; i++) await vote(items[2 + i], kinds[i]);
+  assert.notEqual(snap(), before);
+  await assert.rejects(e.api(`/api/session/${s.id}/undo`, { method: 'POST', body: { key: items[2].key } }), /most recent/);
+  for (let i = 4; i >= 0; i--) assert.deepEqual(await e.api(`/api/session/${s.id}/undo`, { method: 'POST', body: { key: items[2 + i].key } }), { key: items[2 + i].key, undone: 1 });
+  assert.equal(snap(), before, 'model, timing and hook marks exactly as before');
+  await assert.rejects(e.api(`/api/session/${s.id}/undo`, { method: 'POST', body: { key: items[1].key } }), /most recent/, 'only 5 deep');
+  // Re-vote and finish: the run holds the new votes only.
+  await vote(items[2], 'NotThis');
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.equal(run.votes, 3);
+});

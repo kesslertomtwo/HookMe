@@ -12,6 +12,12 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.6: undo)
+- Play screen: **Undo last vote** (link, shown after the first judged sample; one listener on the device, kid runs included) and **Z / Backspace**. Up to 5 samples back.
+- Undo while the next sample plays: that sample goes back in the queue, the previous one plays again and is judged again (count and progress step back).
+- Engine `POST /api/session/{id}/undo { key }` → `SessionService.undo`: only the most recent sample (409 otherwise). Each vote pushes a *local* snapshot (the track's belief entries per mood context, genre kills for its genres, set memberships, artist name/id, hook tuning, avgDecisionMs, hook marks, votes length), so undo is exact without cloning the whole model. Stack `UndoDepth` = 5 per session. Logged as `undo`.
+- Test: 5 different votes then 5 undos → model JSON, timing and hook marks byte-identical to before; a 6th is refused; re-vote + finish counts only the kept votes. `tests/ui/undo.py` (button mid-sample, Z between samples).
+
 ## Status (2026-12-15, web 2.5: quick start from artists you like; settings saved at once)
 - Setup → **Artists you like** fold (and a "New here? Name a few artists you like" nudge for a listener with no runs and no artists). Search box → `GET /api/artists?q=` (≥ 2 chars) → `catalog.searchArtists` (Deezer `/search/artist`, picture + fans; demo: name match). Up to 5, stored as `settings.seedArtists = [{ id, name }]` (validated, deduped in `cleanSettings`). Chips remove with one tap.
 - `Discovery.seed(s, models)`: per artist, genres from their top song's album (`artistGenres`: Deezer keeps genres on albums), their top 6 + top 3 of 5 related artists (popularity fit). Tagged `source = "seed:<artist id>"` (an existing copy of the song takes the tag too).
@@ -55,7 +61,7 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
    - Write a SPOTIFY_SETUP.md like YOUTUBE_SETUP.md; test with a fake Spotify at the network level, like youtube_flow.py.
 3. ~~Kids mode~~ (done, 2.4).
 4. ~~Quick-start seeds~~ (done, 2.5).
-5. Undo last vote.
+5. ~~Undo last vote~~ (done, 2.6).
 6. Share a playlist as a link (state in the URL hash, no server).
 7. Two phones anywhere (relay; needs the user's Cloudflare account).
 

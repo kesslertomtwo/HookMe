@@ -1,5 +1,5 @@
 // Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
-import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres } from './model.js';
+import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL } from './model.js';
 import { pick, overlap, GenreWindow } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
@@ -185,6 +185,8 @@ export class SessionService {
     const t = st.tracks.get(key);
     if (!t) throw err('Unknown track', 404);
     const p = st.profile(profileId), model = st.model(profileId), sampleMs = p.settings.sampleSeconds * 1000;
+    (s.undo ??= []).push(this.#snapshot(s, t, profileId));
+    if (s.undo.length > SessionService.UndoDepth) s.undo.shift();
     model.applyVote(t, vote, reactionMs, sampleMs, s.mood);
     if (play) model.hook.record(play, vote, reactionMs, sampleMs);
     if (vote === 'Hooked' && play?.offset != null) {
@@ -195,6 +197,47 @@ export class SessionService {
     if (vote !== 'Skip' && reactionMs > 0) p.avgDecisionMs = 0.9 * p.avgDecisionMs + 0.1 * Math.min(reactionMs, 15000);
     s.run.votes.push({ trackKey: key, profileId, vote, reactionMs, at: new Date().toISOString(), play });
     st.log('vote', { run: s.run.id, key, profile: profileId, vote, rt: reactionMs, at: play?.offset, picker: play?.picker, replays: play?.replays || undefined });
+  }
+
+  /** Votes that can be taken back, newest last. Each snapshot holds only what one vote can change. */
+  static UndoDepth = 5;
+  #snapshot(s, t, profileId) {
+    const st = this.store, m = st.model(profileId), p = st.profile(profileId), ak = artistKey(t);
+    const ctxs = s.mood === Mood.Any ? [GLOBAL] : [GLOBAL, s.mood];
+    return { key: t.key, profileId, votes: s.run.votes.length,
+      beliefs: ctxs.flatMap(c => features(t).map(f => [c, f, m.get(c, f)?.slice() ?? null])),
+      kills: t.genres.map(g => [g, m.genreKills[g]]),
+      sets: ['rejected', 'loved', 'kept', 'seen', 'hookedTracks'].map(k => [k, m[k].has(t.key)]),
+      artist: [ak, m.artistNames[ak], m.artistIds[ak]],
+      hook: JSON.parse(JSON.stringify(m.hook)), avg: p.avgDecisionMs, marks: st.hookMarks[t.key] ? JSON.parse(JSON.stringify(st.hookMarks[t.key])) : undefined };
+  }
+
+  /**
+   * "Undo": takes back every vote cast on this sample (the most recent one) and restores what those votes changed,
+   * so the sample can be heard and judged again. Returns { key, undone } (undone = number of votes taken back).
+   */
+  undo(id, key) {
+    const s = this.get(id), st = this.store, stack = s.undo ?? [];
+    if (!stack.length || stack.at(-1).key !== key) throw err('Only the most recent sample can be undone', 409);
+    let undone = 0;
+    while (stack.length && stack.at(-1).key === key) {
+      const u = stack.pop(), m = st.model(u.profileId);
+      for (const [c, f, v] of u.beliefs) {
+        if (v) m.get(c, f, true).splice(0, 2, ...v);
+        else if (m.contexts[c]) { delete m.contexts[c][f]; if (!Object.keys(m.contexts[c]).length) delete m.contexts[c]; }
+      }
+      for (const [g, w] of u.kills) { if (w == null) delete m.genreKills[g]; else m.genreKills[g] = w; }
+      for (const [k, had] of u.sets) { if (had) m[k].add(key); else m[k].delete(key); }
+      const [ak, name, aid] = u.artist;
+      if (ak) { if (name == null) delete m.artistNames[ak]; else m.artistNames[ak] = name; if (aid == null) delete m.artistIds[ak]; else m.artistIds[ak] = aid; }
+      m.hook = new HookTuning(u.hook);
+      st.profile(u.profileId).avgDecisionMs = u.avg;
+      if (u.marks === undefined) delete st.hookMarks[key]; else st.hookMarks[key] = u.marks;
+      s.run.votes.splice(u.votes);
+      undone++;
+    }
+    st.log('undo', { run: s.run.id, key, votes: undone });
+    return { key, undone };
   }
 
   feedback(runId, tags, note) {

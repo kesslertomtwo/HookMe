@@ -142,6 +142,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       return null;
     }],
     ['POST', /^\/api\/clip-offset$/, b => { cache.setOffset(b.key, +b.offset || 0); return null; }],
+    ['POST', /^\/api\/session\/([^/]+)\/undo$/, (b, [id]) => sessions.undo(id, String(b?.key ?? ''))],
     ['POST', /^\/api\/session\/([^/]+)\/playoff$/, async (_, [id]) => {
       const nm = await genreNames();
       return sessions.playoff(id).map(([a, b]) => ({ a: sessions.toDto(a, nm), b: sessions.toDto(b, nm) }));

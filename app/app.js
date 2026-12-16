@@ -426,7 +426,7 @@ $('#startBtn').onclick = async () => {
     const s = await api('/api/session', { method: 'POST', body: { profileIds: players(), mood, converge,
       warm: w?.items.map(i => ({ key: i.key, trace: i.trace })) } });
     session = { ...s, players: players(), converge, kid: settings.kid && players().length === 1 && !converge };
-    queue = []; done = 0; finishing = false;
+    queue = []; done = 0; finishing = false; judged = []; undoAsked = false; $('#undoBtn').hidden = true;
     // Preloaded samples the engine accepted go first (a clip that failed to decode frees its slot, as usual).
     for (const [i, it] of (w?.items ?? []).entries()) {
       if (!s.warm?.includes(it.key)) continue;
@@ -494,7 +494,10 @@ async function loop() {
     if (done === 0) clog('first', 'time to first sample', waited, sample.key);
     else if (waited > 500) clog('stall', 'waited for next sample', waited, sample.key);
     done++;            // counted as soon as it leaves the queue, so in-flight math stays exact
-    await judge(sample);
+    const r = await judge(sample);
+    if (r !== 'undo') { judged.push(sample); if (judged.length > 5) judged.shift(); }
+    if (undoAsked) await takeBack(r === 'undo' ? sample : null);
+    $('#undoBtn').hidden = !judged.length || session.players.length > 1;
     waitFrom = performance.now();
     $('#progress').style.width = `${(100 * done / session.planned).toFixed(1)}%`;
   }
@@ -519,8 +522,9 @@ async function judge(sample) {
   play(sample);
   if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
   const timeout = new Promise(res => setTimeout(res, (settings.sampleSeconds + (session.kid ? 8 : session.converge ? 4 : 3)) * 1000));   // small children take their time
-  await Promise.race([decided, timeout, new Promise(res => finishWaiter = res)]);
+  await Promise.race([decided, timeout, new Promise(res => finishWaiter = res), new Promise(res => undoWake = res)]);
   stop();
+  if (undoAsked) { pending = null; return 'undo'; }   // back to the previous sample; this one plays again after it
   // Anyone who didn't vote in time counts as a skip (no signal).
   session.players.forEach((pid, i) => { if (!pending.votes.has(i)) castVote(i, 'Skip'); });
   const v = [...pending.votes.values()][0];
@@ -530,11 +534,30 @@ async function judge(sample) {
   await new Promise(r => setTimeout(r, settings.blind ? 650 : 250));
 }
 let finishWaiter = () => {};
+
+// ---------- undo (one person on this device; up to 5 samples back) ----------
+let judged = [], undoAsked = false, undoWake = () => {};
+function askUndo() {
+  if (!session || finishing || session.players.length > 1 || !judged.length || undoAsked) return;
+  undoAsked = true; undoWake();
+}
+async function takeBack(current) {
+  undoAsked = false;
+  const prev = judged.pop();
+  if (current) { queue.unshift(Promise.resolve(current)); done--; }
+  try { await api(`/api/session/${session.id}/undo`, { method: 'POST', body: { key: prev.key } }); }
+  catch (e) { clog('error', `undo: ${e.message}`); return; }   // nothing taken back: carry on
+  queue.unshift(Promise.resolve(prev)); done--;
+  buzz(15);
+  $('#progress').style.width = `${(100 * done / session.planned).toFixed(1)}%`;
+}
+$('#undoBtn').onclick = askUndo;
 function replay() { if (!pending) return; pending.replays++; pending.started = performance.now(); play(pending.sample); }
 const revealHtml = s => `<b>${esc(s.title)}</b>${esc(s.artist)}${s.genres.length ? ' · ' + esc(s.genres.join(', ')) : ''}`;
 
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
+  if (!$('#play').hidden && ['Backspace', 'z', 'Z'].includes(e.key)) { e.preventDefault(); askUndo(); return; }
   if (!$('#play').hidden && pending) {
     let k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
     if (session.kid) k = k && k[0] === 0 ? [0, k[1] === 'Love' || k[1] === 'Keep' ? 'Love' : k[1] === 'Hooked' ? null : 'NotThis'] : null;
