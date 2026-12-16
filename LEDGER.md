@@ -4,12 +4,24 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 
 ## Current direction (2026-12-15)
 **Read PLAN.md first.** The user approved the following:
-- The browser app becomes the main app (phone + PC), at https://kesslertomtwo.github.io/hookme/.
+- The browser app becomes the main app (phone + PC), at https://kesslertomtwo.github.io/HookMe/.
 - The C# code moves to `lab/` as simulator/reference; no new user features there.
 - A Cloudflare relay for remote converge with **2–5 people**.
 
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
+**App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
+
+## Status (2026-12-15, web 1.6: installable, works offline)
+- `manifest.webmanifest` + icons (app/icons: two offset ink discs on blue; maskable variants) → "Add to home screen", opens standalone.
+- `sw.js` is **generated** by `node tools/build-sw.mjs` from `tools/sw.template.js`: it precaches the app shell (index.html, manifest, app/**, engine/**) as one version named by a content hash. Fetches of shell files are served from that cache; everything else (Deezer JSONP, Apple, previews, probe/) goes to the network untouched.
+- Updates: a new deploy installs in the background (checked on load and every 30 min). The page activates it only on the setup screen (not mid-session), then reloads once. The very first install never reloads.
+- **Rule: after changing any shipped file, run `node tools/build-sw.mjs`.** `tests/sw.test.mjs` fails if sw.js is stale.
+- `?nosw` skips the service worker (debugging).
+- UI checks:
+  - `tests/ui/offline.py`: installs, goes offline, reloads, starts a session: 23 files cached, works.
+  - `tests/ui/update.py`: version A → B switches by itself, one cache left.
+- Tests: 44 node tests (`node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs`) + smoke + offline + update.
 
 ## Status (2026-12-15, web 1.5: visual redesign, "riso gig flyer")
 User: "make it look a lot nicer and more design-y, without sacrificing speed".
@@ -86,7 +98,7 @@ One-time repairs at boot (`repair()` in api.js, recorded in `store.fixes`): `not
 Tests 37/37 node; smoke clean, first sample 0.3 s on demo.
 
 ## Status (2026-12-15, web 1.0: stage 1 engine + solo in the browser)
-The web app at https://kesslertomtwo.github.io/hookme/ runs the whole engine in the page. `?demo` = offline demo catalog (generated tones, separate IndexedDB `hookme-demo`).
+The web app at https://kesslertomtwo.github.io/HookMe/ runs the whole engine in the page. `?demo` = offline demo catalog (generated tones, separate IndexedDB `hookme-demo`).
 - **engine/** (ES modules, no build step, no dependencies):
   - `lang.js` (Lang.cs)
   - `model.js`: track helpers, settings clamps, PreferenceModel/HookTuning/Similarity, `beliefScore` (Selector.Score, means only), `sessionSize`, converge math, `songId`
@@ -140,7 +152,7 @@ User asked for logs they can send back to drive iteration.
 
 ## Phone-only version (GitHub Pages): plan
 User created a GitHub account (2026-12-15). The phone-only build means porting the server to the browser: catalog, taste GP, acquisition, playlist and storage (IndexedDB). YouTube moves to Google Identity Services token flow with a "Web application" OAuth client whose origin is the Pages URL. The C# stays as the reference; golden vectors from the C# tests cross-check the JS port.
-**Phone check result (2026-12-15, Android Firefox 162, from https://kesslertomtwo.github.io/hookme/): everything needed works.**
+**Phone check result (2026-12-15, Android Firefox 162, from https://kesslertomtwo.github.io/HookMe/): everything needed works.**
 - Deezer API works via JSONP only; direct fetch is blocked (no CORS).
 - Deezer and Apple previews fetch and decode in Web Audio, so fingerprint and hook finder can run on the phone.
 - Apple RSS charts and iTunes search work by direct fetch.

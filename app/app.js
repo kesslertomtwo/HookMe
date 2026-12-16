@@ -6,6 +6,7 @@ import { browserHttp } from '../engine/catalog.js';
 // The web app runs the whole engine in this page: api() calls go to engine/api.js instead of a server.
 // ?demo uses the offline demo catalog (generated tones) in its own storage, for trying things out and for tests.
 const DEMO = new URLSearchParams(location.search).has('demo');
+const DEMO_NO_SW = new URLSearchParams(location.search).has('nosw');   // tests can opt out of the offline cache
 let engine;
 const engineReady = createEngine({ backend: idbBackend(DEMO ? 'hookme-demo' : 'hookme'), http: browserHttp(), demo: DEMO }).then(e => (engine = e));
 
@@ -54,7 +55,7 @@ function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
   if (id === 'history') loadHistory();
   if (id === 'join') renderJoin();
-  if (id === 'setup') warmSoon();
+  if (id === 'setup') { warmSoon(); applyUpdate(); }
 }
 document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dataset.go));
 
@@ -729,6 +730,25 @@ document.querySelectorAll('.diagBtn').forEach(b => b.onclick = async () => {
   const d = new Date(), pad = n => String(n).padStart(2, '0');
   download(`hookme-trace-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.jsonl`, 'application/x-ndjson', engine.store.logs.join('\n') + '\n');
 });
+
+// ---------- installable app: the shell is cached on the device (sw.js); updates apply on the setup screen ----------
+let swReg = null;
+const hadController = !!navigator.serviceWorker?.controller;
+function applyUpdate() {
+  if (swReg?.waiting && (!session || finishing) && !$('#setup').hidden) swReg.waiting.postMessage('activate');
+}
+if ('serviceWorker' in navigator && !DEMO_NO_SW) {
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    swReg = reg;
+    reg.addEventListener('updatefound', () => reg.installing?.addEventListener('statechange', applyUpdate));
+    applyUpdate();
+    setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+  }).catch(e => clog('error', `service worker: ${e.message}`));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloading) { reloading = true; location.reload(); }   // a new version took over: load it
+  });
+}
 
 window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.length, loading });  // debugging aid
 

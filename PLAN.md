@@ -1,6 +1,6 @@
 # HookMe web app plan (decided 2026-12-15)
 
-**Decision:** HookMe moves into the browser as one web app at https://kesslertomtwo.github.io/hookme/ (phone and PC).
+**Decision:** HookMe moves into the browser as one web app at https://kesslertomtwo.github.io/HookMe/ (phone and PC).
 The C# code in `lab/` stays as the **lab**: simulator, tuning, diagnostics report, and the reference implementation that the browser port is checked against (golden vectors). It gets no new user features.
 A small **relay server** (Cloudflare Worker + Durable Object) lets 2–5 people converge from anywhere.
 
@@ -47,7 +47,7 @@ A small **relay server** (Cloudflare Worker + Durable Object) lets 2–5 people 
    - Diagnostics zip in the browser (same format, so `lab --diag` reads it).
    - Import votes/history from the PC app (export file).
 3. **Relay + groups.** Worker + Durable Object, GitHub Action deploy, room UI (create, join by code or link, member list, live votes, results for all). Group algorithm chosen in the lab simulator first.
-4. **Polish.** Installable app (manifest + service worker), offline shell, cache limits, Last.fm (optional key in settings).
+4. **Polish.** ~~Installable app (manifest + service worker), offline shell~~ (done, web 1.6), cache limits, Last.fm (optional key in settings).
 
 ## What the user needs to do
 - Stage 2: Google Cloud → OAuth client of type *Web application*, authorized JavaScript origin `https://kesslertomtwo.github.io` (Claude walks through it).
