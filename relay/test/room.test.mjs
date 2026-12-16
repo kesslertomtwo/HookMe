@@ -88,3 +88,32 @@ test('local relay: create a room over HTTP, two WebSocket clients talk through i
     a.ws.close(); b.ws.close();
   } finally { r.close(); }
 });
+
+// ---------- sync boxes (web 3.3) ----------
+import { SyncCore, memoryBox, MAX_BLOB, PAGE_BYTES } from '../src/sync.js';
+test('sync box: append-only log, paged reads, size limits', async () => {
+  const box = new SyncCore(memoryBox());
+  assert.equal((await box.append({ device: 'x', blob: 'AAAA' }))[0], 400, 'device id checked');
+  assert.equal((await box.append({ device: 'phone-1234', blob: 'not base64!' }))[0], 400);
+  assert.equal((await box.append({ device: 'phone-1234', blob: 'A'.repeat(MAX_BLOB + 1) }))[0], 413);
+  const [st, r] = await box.append({ device: 'phone-1234', blob: 'AAAA' });
+  assert.deepEqual([st, r.seq], [201, 1]);
+  await box.append({ device: 'pc-123456', blob: 'BBBB' });
+  let [, l] = await box.list(0);
+  assert.deepEqual(l.entries.map(e => [e.seq, e.device, e.blob]), [[1, 'phone-1234', 'AAAA'], [2, 'pc-123456', 'BBBB']]);
+  assert.equal(l.last, 2); assert.equal(l.more, false);
+  [, l] = await box.list(1); assert.deepEqual(l.entries.map(e => e.seq), [2]);
+  [, l] = await box.list(2); assert.deepEqual([l.entries.length, l.last], [0, 2]);
+  for (let i = 0; i < 6; i++) await box.append({ device: 'pc-123456', blob: 'C'.repeat(900_000) });
+  [, l] = await box.list(2);
+  assert.ok(l.more && l.entries.length >= 1 && l.entries.reduce((a, e) => a + e.blob.length, 0) <= PAGE_BYTES, 'pages stay under the size limit');
+});
+test('local relay: sync box over HTTP', async () => {
+  const r = await startRelay(0), base = `http://127.0.0.1:${r.port}`, id = 'ab'.repeat(16);
+  try {
+    assert.equal((await fetch(`${base}/sync/${id}`, { method: 'POST', body: JSON.stringify({ device: 'phone-1234', blob: 'QUJD' }) })).status, 201);
+    const l = await (await fetch(`${base}/sync/${id}?after=0`)).json();
+    assert.equal(l.entries[0].blob, 'QUJD');
+    assert.equal((await fetch(`${base}/sync/nothex`)).status, 404);
+  } finally { r.close(); }
+});

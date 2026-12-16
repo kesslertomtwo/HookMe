@@ -11,7 +11,8 @@ import { RoomClient, createRoom, roomExists, normCode } from './room.js';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const DEMO_NO_SW = new URLSearchParams(location.search).has('nosw');   // tests can opt out of the offline cache
 let engine;
-const engineReady = createEngine({ backend: idbBackend(DEMO ? 'hookme-demo' : 'hookme'), http: browserHttp(), demo: DEMO }).then(e => (engine = e));
+const engineReady = createEngine({ backend: idbBackend(DEMO ? 'hookme-demo' : 'hookme'), http: browserHttp(), demo: DEMO,
+  relay: new URLSearchParams(location.search).get('relay') ?? undefined }).then(e => (engine = e));
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -618,6 +619,66 @@ async function takeBack(current) {
 $('#undoBtn').onclick = askUndo;
 function replay() { if (!pending) return; pending.replays++; pending.started = performance.now(); play(pending.sample); }
 
+// ---------- sync between your devices (web 3.3) ----------
+// The engine does the work (engine/sync.js); the page turns it on, shows the state and syncs at the right moments:
+// at start, after each run, when the page comes back to the front, and every 2 minutes on the setup screen.
+const SYNC_PREFIX = '#sync=';
+let syncTimer = null, syncView = { on: false };
+const ago = iso => { const s = Math.round((Date.now() - Date.parse(iso)) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(iso).toLocaleDateString(); };
+function renderSync() {
+  const v = syncView;
+  $('#syncOn').hidden = v.on; $('#syncAdd').hidden = $('#syncNow').hidden = $('#syncOff').hidden = !v.on;
+  $('#syncLine').textContent = !v.on ? 'Keep your phone and computer in step: runs, votes and taste go both ways by themselves. Encrypted on this device; the relay can\'t read it. Settings stay per device.'
+    : v.lastError ? `Sync problem: ${v.lastError}` : `Sync is on${v.devices > 1 ? ` with ${v.devices - 1} other device${v.devices > 2 ? 's' : ''}` : ' (add your other device)'}${v.lastAt ? ` · last synced ${ago(v.lastAt)}` : ''}.`;
+}
+async function syncNow(quiet = true) {
+  if (!syncView.on || !engine) return;
+  const r = await api('/api/sync/now', { method: 'POST' }).catch(e => ({ ...syncView, lastError: e.message }));
+  syncView = r;
+  const got = r.got ?? {};
+  if (got.runsNew || got.people) {
+    await refreshState(); renderProfiles();
+    if (!quiet || !$('#setup').hidden) $('#syncMsg').textContent = `Got ${got.runsNew} run${got.runsNew === 1 ? '' : 's'} from your other device${got.people ? ` and ${got.people} ${got.people === 1 ? 'person' : 'people'}` : ''}.`;
+  } else if (!quiet) $('#syncMsg').textContent = r.lastError ? '' : 'Up to date.';
+  renderSync();
+}
+function syncSoon(ms = 1500) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(), ms); }
+async function syncLink() {
+  const url = `${location.origin}${location.pathname}${SYNC_PREFIX}${syncView.key}`;
+  if (touch && navigator.share) { try { await navigator.share({ title: 'HookMe sync link', text: 'Open this on your other device to sync HookMe (keep it private: it opens your music history).', url }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  $('#syncMsg').textContent = (await copyText(url, 'Link copied. Open it on your other device (send it to yourself; keep it private).')) ?? url;
+}
+$('#syncOn').onclick = async () => {
+  $('#syncOn').disabled = true; $('#syncMsg').textContent = 'Turning on sync…';
+  try { syncView = await api('/api/sync/enable', { method: 'POST' }); renderSync(); $('#syncMsg').textContent = 'Sync is on. Now open the link on your other device:'; await syncLink(); }
+  catch (e) { $('#syncMsg').textContent = e.message; }
+  finally { $('#syncOn').disabled = false; }
+};
+$('#syncAdd').onclick = () => syncLink();
+$('#syncNow').onclick = () => { $('#syncMsg').textContent = 'Syncing…'; syncNow(false); };
+$('#syncOff').onclick = async () => { syncView = await api('/api/sync/off', { method: 'POST' }); renderSync(); $('#syncMsg').textContent = 'Sync is off on this device. Your data here stays.'; };
+let syncKey = null;
+function syncOffer(key) {
+  syncKey = key;
+  history.replaceState(null, '', location.pathname + location.search);   // the key shouldn't sit in the address bar
+  $('#dataFold').open = true; $('#syncAsk').hidden = false; show('setup');
+  $('#syncAsk').scrollIntoView({ block: 'center' });
+}
+$('#syncNo').onclick = () => { syncKey = null; $('#syncAsk').hidden = true; };
+$('#syncJoin').onclick = async () => {
+  $('#syncJoin').disabled = true; $('#syncMsg').textContent = 'Syncing with your other device…';
+  try {
+    syncView = await api('/api/sync/enable', { method: 'POST', body: { key: syncKey } });
+    $('#syncAsk').hidden = true; syncKey = null;
+    await refreshState(); renderProfiles(); renderSync();
+    const g = syncView.got ?? {};
+    $('#syncMsg').textContent = syncView.lastError ? `Sync problem: ${syncView.lastError}` : `Synced: ${g.runsNew ?? 0} run${g.runsNew === 1 ? '' : 's'} came over${g.people ? `, ${g.people} ${g.people === 1 ? 'person' : 'people'} matched or added` : ''}, ${syncView.sent ?? 0} sent.`;
+  } catch (e) { $('#syncMsg').textContent = e.message; }
+  finally { $('#syncJoin').disabled = false; }
+};
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncSoon(500); });
+setInterval(() => { if (!$('#setup').hidden) syncNow(); }, 120_000);
+
 // ---------- rooms: friends anywhere (web 3.2) ----------
 // The host's engine picks for everyone (each member is a guest built from the votes their phone sends); every phone
 // fetches and plays the clip itself and votes; the relay only passes messages. Spec: PLAN.md "Room in the app".
@@ -826,8 +887,12 @@ async function memberDone(d) {
   room.status = 'Done! Waiting for the host to start another round.';
   renderResult({ ...r, names: d.names ?? r.names, match: null });
   show('result');
+  syncSoon(3000);
 }
-addEventListener('hashchange', () => { const m = location.hash.match(/^#room=([A-Za-z0-9]{6})$/); if (m && !room && engine) roomScreen(normCode(m[1])); });
+addEventListener('hashchange', () => {
+  const m = location.hash.match(/^#room=([A-Za-z0-9]{6})$/); if (m && !room && engine) roomScreen(normCode(m[1]));
+  if (location.hash.startsWith(SYNC_PREFIX) && engine) syncOffer(location.hash.slice(SYNC_PREFIX.length));
+});
 
 // ---------- lock screen and headset controls (web 3.0) ----------
 // Samples play through Web Audio, which the phone's media controls can't see. A looping, nearly silent <audio> element
@@ -1084,6 +1149,7 @@ async function finish() {
     clearTimeout(building);
     renderResult(run);
     show('result');
+    syncSoon(3000);
     if (session.room && room) roomDone(run);
     if (state?.youtube?.auto && state.youtube.hasClient) ytAuto();
   } catch (e) { clearTimeout(building); alertBox(e.message); show('setup'); }
@@ -1500,6 +1566,8 @@ window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.leng
   if (location.hash.startsWith(SHARE_PREFIX)) await openShared();
   genres = await api('/api/genres').catch(() => []);
   { const m = location.hash.match(/^#room=([A-Za-z0-9]{6})$/); if (m) roomScreen(normCode(m[1])); }
+  syncView = await api('/api/sync').catch(() => ({ on: false })); renderSync();
+  if (location.hash.startsWith(SYNC_PREFIX)) syncOffer(location.hash.slice(SYNC_PREFIX.length)); else syncSoon(2000);
   renderGenres();
   warmSoon(0);
   // Until there is something to preload (first run: the cache is still filling), keep trying.

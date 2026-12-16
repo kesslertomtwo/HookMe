@@ -22,6 +22,7 @@ export function exportBackup(store) {
 const parse = text => { try { return JSON.parse(text.replace(/^﻿/, '')); } catch { return undefined; } };
 
 /** C# RunRecord / web run → web run. */
+export function normalizeRun(r) { return run(r); }
 function run(r) {
   if (!r || typeof r.id !== 'string' || !Array.isArray(r.profileIds)) return null;
   const votes = (r.votes ?? []).filter(v => v && typeof v.trackKey === 'string' && VOTES.includes(v.vote))

@@ -14,6 +14,7 @@ import { YouTubeExporter, Scope as YouTubeScope } from './youtube.js';
 import { summarize, summaryText, modelVerdict } from './diagnostics.js';
 import { CalibrationService } from './calibration.js';
 import { GroupService, tasteExport, wireTrack } from './group.js';
+import { SyncService } from './sync.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
@@ -48,7 +49,7 @@ export function repair(store) {
   if (changed) store.saveSoon(100);
 }
 
-export async function createEngine({ backend, http, demo = false, autostart = true, fetchFn = globalThis.fetch?.bind(globalThis) }) {
+export async function createEngine({ backend, http, demo = false, autostart = true, fetchFn = globalThis.fetch?.bind(globalThis), relay = 'https://hookme-relay.kessler-tom-two.workers.dev' }) {
   const store = await AppStore.open(backend);
   await store.loadModels();
   for (const p of store.profiles) { p.settings = cleanSettings(p.settings ?? defaultSettings(), KNOWN.map(l => l.code)); p.avgDecisionMs ??= 1500; p.runs ??= 0; }
@@ -63,6 +64,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   const youtube = new YouTubeExporter(store, fetchFn);
   const calibration = new CalibrationService(store, catalog, cache, prefetcher);
   const group = new GroupService(store, cache);
+  const sync = new SyncService(store, fetchFn, relay);
   sessions.onGroupEnd = () => group.endGuests();
   prefetcher.activeProfiles = [store.profiles[0].id];
   store.log('app_start', { app: VERSION, demo, ua: globalThis.navigator?.userAgent, storage: backend.kind });
@@ -233,6 +235,11 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       prefetcher.kick();
       return r;
     }],
+    // Sync between your devices (web 3.3).
+    ['GET', /^\/api\/sync$/, () => sync.view()],
+    ['POST', /^\/api\/sync\/enable$/, async b => sync.enable(typeof b?.key === 'string' ? b.key : null)],
+    ['POST', /^\/api\/sync\/now$/, async () => sync.now()],
+    ['POST', /^\/api\/sync\/off$/, async () => sync.disable()],
     // Rooms (web 3.2). Host: guests from members' taste data. Member: its own run, votes and clips.
     ['POST', /^\/api\/group\/guest$/, b => group.addGuest(b ?? {})],
     ['POST', /^\/api\/group\/end$/, () => { group.endGuests(); prefetcher.activeProfiles = [store.profiles[0].id]; return null; }],
@@ -261,5 +268,5 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   /** Clip bytes for "clip:KEY" URLs (playback and fingerprinting). */
   const clip = key => cache.get(key);
 
-  return { api, clip, store, prefetcher, sessions, catalog, cache, calibration, group };
+  return { api, clip, store, prefetcher, sessions, catalog, cache, calibration, group, sync };
 }

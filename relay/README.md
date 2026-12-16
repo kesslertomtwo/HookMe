@@ -6,6 +6,7 @@ Cloudflare Worker + Durable Object that lets 2–5 phones converge on music from
 the host's phone runs the algorithm. Protocol: top of `src/room.js`.
 
 - `src/room.js`: the room logic (plain JS, tested in node).
+- `src/sync.js`: sync boxes (web 3.3): an append-only log of encrypted change batches per person; `SyncBox` Durable Object in worker.js.
 - `src/worker.js`: Worker routes + the `Room` Durable Object (2 h expiry by alarm, storage wiped).
 - `dev-server.mjs`: the same rooms on a local node server (`npm install && npm run dev`), used by tests.
 - Tests: `npm test` (logic + local server). Against the real Worker in workerd:

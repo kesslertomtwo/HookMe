@@ -49,7 +49,7 @@ export function idbBackend(dbName = 'hookme') {
   };
 }
 
-const NAMES = ['profiles', 'tracks', 'clips', 'runs', 'ytMatches', 'hookMarks', 'pairs', 'artistContext', 'audioStats', 'audioWeights', 'genres', 'logs', 'fixes', 'youtube', 'calibration'];
+const NAMES = ['profiles', 'tracks', 'clips', 'runs', 'ytMatches', 'hookMarks', 'pairs', 'artistContext', 'audioStats', 'audioWeights', 'genres', 'logs', 'fixes', 'youtube', 'calibration', 'sync'];
 
 export class AppStore {
   constructor(backend) { this.backend = backend; this.models = new Map(); this.saving = Promise.resolve(); }
@@ -72,6 +72,7 @@ export class AppStore {
     s.logs = v.logs ?? [];
     s.fixes = v.fixes ?? [];
     s.calibration = v.calibration ?? null;
+    s.sync = v.sync ?? null;   // sync between devices (web 3.3): key, box id, cursor, what was sent
     s.guests = new Set(); s.guestRuns = new Map();   // room members on the host (web 3.2): never saved   // fingerprint check result (web 3.0)
     s.youtube = v.youtube ?? {};   // { clientId, quota: { day, used } }
     // Clip records whose bytes are gone (storage cleared by the browser) would serve nothing: drop them.
@@ -120,7 +121,7 @@ export class AppStore {
       profiles: this.profiles.filter(p => !p.guest), tracks: [...this.tracks.values()], clips: [...this.clips.values()], runs: this.runs,
       ytMatches: this.ytMatches, hookMarks: this.hookMarks, pairs: this.pairs, artistContext: this.artistContext,
       audioStats: { version: this.audioStats.version, n: this.audioStats.n, mean: this.audioStats.mean, m2: this.audioStats.m2 },
-      audioWeights: this.audioWeights, genres: this.genres, logs: this.logs, fixes: this.fixes, youtube: this.youtube, calibration: this.calibration,
+      audioWeights: this.audioWeights, genres: this.genres, logs: this.logs, fixes: this.fixes, youtube: this.youtube, calibration: this.calibration, sync: this.sync,
     };
     const models = [...this.models].filter(([id]) => !this.guests?.has(id)).map(([id, m]) => [`model-${id}`, m.toJSON()]);
     this.saving = this.saving.then(async () => {

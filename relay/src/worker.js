@@ -4,6 +4,7 @@
 //   GET  /rooms/{code}/ws     → WebSocket (Upgrade), protocol in room.js
 // Only the app's origin may connect (ALLOWED_ORIGINS in wrangler.toml; localhost for development).
 import { RoomCore, newCode, validCode, TTL_MS } from './room.js';
+import { SyncCore, BOX_ID, BOX_TTL_MS } from './sync.js';
 
 const json = (obj, status, cors) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', ...cors } });
 
@@ -23,6 +24,12 @@ export default {
         if (r.status === 201) return json({ code }, 201, cors);
       }
       return json({ error: 'could not make a room, try again' }, 503, cors);
+    }
+    const sm = url.pathname.match(/^\/sync\/([0-9a-f]{32})$/);
+    if (sm && BOX_ID.test(sm[1])) {
+      const stub = env.SYNCS.get(env.SYNCS.idFromName(sm[1]));
+      const r = await stub.fetch(`https://box/${req.method === 'POST' ? 'append' : 'list'}${url.search}`, { method: req.method, body: req.method === 'POST' ? await req.text() : undefined });
+      return new Response(r.body, { status: r.status, headers: { 'Content-Type': 'application/json', ...cors } });
     }
     const m = url.pathname.match(/^\/rooms\/([A-Z0-9]{6})(\/ws)?$/);
     if (!m || !validCode(m[1])) return json({ error: 'not found' }, 404, cors);
@@ -76,4 +83,33 @@ export class Room {
     await this.state.storage.deleteAll();
     this.created = 0;
   }
+}
+
+/** A sync box (SQLite-backed Durable Object): the encrypted change log of one person's devices. */
+export class SyncBox {
+  constructor(state) {
+    this.state = state;
+    const sql = state.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, at INTEGER, blob TEXT)');
+    this.core = new SyncCore({
+      append: async (device, at, blob) => { sql.exec('INSERT INTO entries (device, at, blob) VALUES (?, ?, ?)', device, at, blob); return sql.exec('SELECT last_insert_rowid() AS s').one().s; },
+      after: async (seq, maxBytes) => {
+        const out = []; let b = 0;
+        for (const r of sql.exec('SELECT seq, device, at, blob FROM entries WHERE seq > ? ORDER BY seq', seq)) { out.push(r); b += r.blob.length; if (b > maxBytes) break; }
+        return out;
+      },
+      bytes: async () => sql.exec('SELECT COALESCE(SUM(LENGTH(blob)), 0) AS b FROM entries').one().b,
+    });
+  }
+  async fetch(req) {
+    const url = new URL(req.url);
+    let status, body;
+    if (url.pathname === '/append') {
+      let j = null; try { j = JSON.parse(await req.text()); } catch {}
+      [status, body] = await this.core.append(j);
+      if (status === 201) await this.state.storage.setAlarm(Date.now() + BOX_TTL_MS);
+    } else [status, body] = await this.core.list(url.searchParams.get('after'));
+    return Response.json(body, { status });
+  }
+  async alarm() { await this.state.storage.deleteAll(); }
 }

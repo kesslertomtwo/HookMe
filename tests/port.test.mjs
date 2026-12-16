@@ -1311,3 +1311,71 @@ test('room: members send taste, host samples for everyone, each phone learns its
   assert.ok(dr.match && dr.match.bothLiked === 4);
   assert.ok(host.store.pairs[[H, g.id].sort().join('|')]?.length === 1);
 });
+
+// ---------- web 3.3: sync between your devices ----------
+test('sync: two devices share runs and taste; people with the same name become one; nothing echoes; the relay sees only ciphertext', async () => {
+  const { SyncCore, memoryBox } = await import('../relay/src/sync.js');
+  const { open: openBlob, boxIdOf } = await import('../engine/sync.js');
+  const boxes = new Map();
+  const fetchFn = async (url, opts = {}) => {
+    const u = new URL(url), id = u.pathname.split('/')[2];
+    if (!boxes.has(id)) boxes.set(id, new SyncCore(memoryBox()));
+    const [status, body] = opts.method === 'POST' ? await boxes.get(id).append(JSON.parse(opts.body)) : await boxes.get(id).list(u.searchParams.get('after'));
+    return { ok: status < 300, status, json: async () => body };
+  };
+  const mk = () => createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false, fetchFn, relay: 'http://relay' });
+  const runOn = async (e, pid, n, vote) => {
+    const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [pid], mood: 'Any' } });
+    for (const it of await e.api(`/api/session/${s.id}/next?count=${n}`)) await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: pid, vote, reactionMs: 900 } });
+    return e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  };
+  const pc = await mk(), phone = await mk();
+  const mePc = pc.store.profiles[0].id, mePhone = phone.store.profiles[0].id;
+  assert.equal(mePc, mePhone, 'the first person has the same id everywhere');
+  await phone.api(`/api/profiles/${mePhone}/settings`, { method: 'PUT', body: { ...phone.store.profile(mePhone).settings, sampleSeconds: 6 } });
+  const pcRun = await runOn(pc, mePc, 4, 'Love'); await runOn(pc, mePc, 3, 'NotThis');
+  const mayaPc = (await pc.api('/api/profiles', { method: 'POST', body: { name: 'Maya' } })).id;
+  await runOn(phone, mePhone, 5, 'Keep');
+  const mayaPhone = (await phone.api('/api/profiles', { method: 'POST', body: { name: 'maya ' } })).id;
+  assert.notEqual(mayaPc, mayaPhone);
+  await runOn(phone, mayaPhone, 2, 'Love');
+  const sam = (await phone.api('/api/profiles', { method: 'POST', body: { name: 'Sam' } })).id;
+  await runOn(phone, sam, 2, 'Keep');
+
+  assert.deepEqual(await pc.api('/api/sync'), { on: false });
+  const a = await pc.api('/api/sync/enable', { method: 'POST' });
+  assert.equal(a.on, true); assert.equal(a.sent, 2);
+  await assert.rejects(phone.api('/api/sync/enable', { method: 'POST', body: { key: 'broken' } }), /broken/);
+  const b = await phone.api('/api/sync/enable', { method: 'POST', body: { key: a.key } });
+  assert.deepEqual([b.got.runsNew, b.got.people, b.sent], [2, 1, 3], 'phone got the PC runs, merged Maya, sent its three runs');
+  assert.ok(phone.store.profiles.some(p => p.id === mayaPc) && !phone.store.profiles.some(p => p.id === mayaPhone), "the phone's Maya now has the PC id");
+  assert.ok(phone.store.runs.filter(r => r.profileIds.includes(mayaPc)).length === 1, 'her run moved with her');
+  assert.equal(phone.store.profile(mePc).settings.sampleSeconds, 6, 'settings stay per device');
+  const c = await pc.api('/api/sync/now', { method: 'POST' });
+  assert.deepEqual([c.got.runsNew, c.got.people], [3, 1], 'the PC got the three phone runs and met Sam');
+  assert.equal(pc.store.profiles.filter(p => p.name.trim().toLowerCase() === 'maya').length, 1);
+  assert.equal(pc.store.runs.length, 5); assert.equal(phone.store.runs.length, 5);
+  assert.equal(pc.store.model(mayaPc).loved.size, 2, "Maya's taste is on the PC");
+  const votedOn = e => new Set(e.store.runs.flatMap(r => r.votes.filter(v => v.profileId === mePc).map(v => v.trackKey)));
+  assert.equal(votedOn(pc).size, votedOn(phone).size); assert.ok(votedOn(pc).size >= 8, 'both devices\' votes on each');
+  assert.deepEqual([...pc.store.model(mePc).seen].sort(), [...phone.store.model(mePc).seen].sort());
+  assert.deepEqual([...pc.store.model(mePc).loved].sort(), [...phone.store.model(mePc).loved].sort(), 'the same taste on both');
+  assert.equal(c.devices, 2);
+  // Nothing echoes back and forth.
+  assert.equal((await phone.api('/api/sync/now', { method: 'POST' })).sent, 0);
+  assert.equal((await pc.api('/api/sync/now', { method: 'POST' })).sent, 0);
+  // A change to a run after it was sent goes over too.
+  await pc.api(`/api/runs/${pcRun.id}/feedback`, { method: 'POST', body: { tags: ['Bangers'] } });
+  assert.equal((await pc.api('/api/sync/now', { method: 'POST' })).sent, 1);
+  assert.equal((await phone.api('/api/sync/now', { method: 'POST' })).got.runsUpdated, 1);
+  assert.deepEqual(phone.store.runs.find(r => r.id === pcRun.id).feedback.tags, ['Bangers']);
+  // The relay holds ciphertext only; the wrong key can't open it.
+  const box = boxes.get(await boxIdOf(a.key)), first = box.st.rows[0].blob;
+  assert.ok(!Buffer.from(first, 'base64').toString('latin1').includes('Maya'));
+  assert.ok((await openBlob(a.key, first)).runs.length === 2);
+  await assert.rejects(openBlob('A'.repeat(43), first));
+  // It survives a restart, and can be turned off on one device.
+  await pc.store.saveAll();
+  assert.equal((await pc.api('/api/sync/off', { method: 'POST' })).on, false);
+  assert.equal(pc.store.sync, null);
+});

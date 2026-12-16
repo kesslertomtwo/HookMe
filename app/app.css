@@ -273,3 +273,8 @@ input.code{text-transform:uppercase;letter-spacing:.15em;font-weight:700}
 .roomMembers .st{color:var(--mute);font-size:14px}
 .roomMembers .st.ok{color:var(--sun)}
 .tallyLine{color:var(--mute);margin:6px 0 0}
+
+/* web 3.3: sync */
+.syncBox{border:1px solid var(--stock-2);border-radius:14px;padding:12px 14px;margin:10px 0 14px}
+.syncBox h3{margin:0 0 6px}
+#syncAsk .big{margin:10px 0 4px;display:block}

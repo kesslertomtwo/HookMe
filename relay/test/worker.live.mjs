@@ -21,4 +21,12 @@ await until(() => b.got.some(m => m.t === 'msg' && m.data.big?.length === 250_00
 b.ws.close();
 await until(() => a.got.some(m => m.t === 'members' && m.members.find(x => x.id === 'bravo-123')?.online === false));
 a.ws.close();
-console.log('worker live test: ok', code);
+// Sync box (web 3.3): append, read back, page past it.
+const box = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const post = blob => fetch(`${base}/sync/${box}`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ device: 'live-test-1', blob }) });
+assert.equal((await post('QUJD')).status, 201);
+assert.equal((await post('REVG')).status, 201);
+const l = await (await fetch(`${base}/sync/${box}?after=1`, { headers: { Origin: origin } })).json();
+assert.deepEqual(l.entries.map(e => [e.seq, e.blob]), [[2, 'REVG']]);
+assert.equal((await post('bad blob!')).status, 400);
+console.log('worker live test: ok', code, 'sync box ok');

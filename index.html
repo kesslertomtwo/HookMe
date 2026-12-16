@@ -110,8 +110,16 @@
       <div class="row"><label><input type="checkbox" id="ytAuto"> Put each new playlist on YouTube by itself <span class="muted">(Google's sign-in lasts an hour, so the first playlist after that still needs one tap)</span></label></div>
     </details>
 
-    <details class="fold"><summary>Your data</summary>
-      <p class="muted">Your votes, history and taste live in this browser. To use them on another phone or computer, save a backup here and load it there. Loading adds to what's already there.</p>
+    <details class="fold" id="dataFold"><summary>Your data</summary>
+      <p class="muted">Your votes, history and taste live in this browser.</p>
+      <div class="syncBox">
+        <h3>Sync your devices</h3>
+        <p id="syncAsk" class="note" hidden>Sync this device with your other HookMe? People with the same name become one person, and your taste comes over. <button id="syncJoin" class="big">Turn on sync</button> <button id="syncNo" class="link">Not now</button></p>
+        <p id="syncLine" class="muted">Keep your phone and computer in step: runs, votes and taste go both ways by themselves. Encrypted on this device; the relay can't read it. Settings stay per device.</p>
+        <div class="actions"><button id="syncOn" class="ghost">Turn on sync</button><button id="syncAdd" class="ghost" hidden>Add another device</button><button id="syncNow" class="ghost" hidden>Sync now</button><button id="syncOff" class="link" hidden>Turn off on this device</button></div>
+        <p id="syncMsg" class="muted" aria-live="polite"></p>
+      </div>
+      <p class="muted">Or move things by hand: save a backup here and load it there. Loading adds to what's already there.</p>
       <div class="row"><label><input type="checkbox" id="wifiOnly"> Download songs on Wi-Fi only <span class="muted">(Android Chrome can tell; other browsers download as usual)</span></label></div>
       <div class="actions"><button id="backupBtn" class="ghost">Save a backup</button><button id="importBtn" class="ghost">Load a backup</button></div>
       <input type="file" id="importFile" accept=".json,application/json" multiple hidden>

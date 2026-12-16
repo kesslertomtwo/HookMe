@@ -3,15 +3,23 @@
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { RoomCore, newCode, validCode } from './src/room.js';
+import { SyncCore, memoryBox, BOX_ID } from './src/sync.js';
 
 export function startRelay(port = 8787) {
-  const rooms = new Map();
+  const rooms = new Map(), boxes = new Map();
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST', 'Access-Control-Allow-Headers': 'content-type' };
   const send = (res, status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json', ...cors }); res.end(JSON.stringify(obj)); };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
     if (url.pathname === '/health') return send(res, 200, { ok: true, service: 'hookme-relay (dev)' });
+    const sm = url.pathname.match(/^\/sync\/([0-9a-f]{32})$/);
+    if (sm && BOX_ID.test(sm[1])) {
+      if (!boxes.has(sm[1])) boxes.set(sm[1], new SyncCore(memoryBox()));
+      const core = boxes.get(sm[1]);
+      if (req.method === 'POST') { let t = ''; req.on('data', d => { t += d; }); req.on('end', async () => { let j = null; try { j = JSON.parse(t); } catch {} const [st, b] = await core.append(j); send(res, st, b); }); return; }
+      core.list(url.searchParams.get('after')).then(([st, b]) => send(res, st, b)); return;
+    }
     if (url.pathname === '/rooms' && req.method === 'POST') { let c; do c = newCode(); while (rooms.has(c)); rooms.set(c, new RoomCore()); return send(res, 201, { code: c }); }
     const m = url.pathname.match(/^\/rooms\/([A-Z0-9]{6})$/);
     if (m && rooms.has(m[1]) && !rooms.get(m[1]).closed) return send(res, 200, { exists: true, members: rooms.get(m[1]).view().length });
@@ -27,7 +35,7 @@ export function startRelay(port = 8787) {
       ws.on('close', () => room.drop(ws));
     });
   });
-  return new Promise(res => server.listen(port, '127.0.0.1', () => res({ server, rooms, port: server.address().port, close: () => { wss.close(); server.close(); } })));
+  return new Promise(res => server.listen(port, '127.0.0.1', () => res({ server, rooms, boxes, port: server.address().port, close: () => { wss.close(); server.close(); } })));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

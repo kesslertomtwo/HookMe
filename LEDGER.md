@@ -12,6 +12,15 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-16, web 3.3: sync between your devices (menu item 14); the 20-item menu is done)
+- Setup → **Your data** → **Sync your devices** → Turn on sync → share/copy the link (`…/HookMe/#sync=<key>`); open it on the other device → **Turn on sync**. After that it runs by itself: at start, ~3 s after every run (solo, duo, room host and member), when the page comes back to the front, and every 2 min on the setup screen. "Sync now", "Add another device", "Turn off on this device".
+- `engine/sync.js` `SyncService`: pull (decrypt, `applyBatch`), then push the finished runs whose hash changed (`store.sync.sent`), in batches ≤ 1.2 MB raw (split again if the sealed blob > 950 KB). A batch = people (id, name, settings for new ones), runs, the songs they mention (with fingerprints), hook marks, duo history, YouTube matches, hook tuning. Merge: new runs added; existing runs gain missing votes, a longer playlist, feedback/YouTube; taste models rebuilt from all votes for the people touched; fingerprint stats recomputed when runs arrive. **Settings stay per device.** Received runs are marked sent, so nothing echoes.
+- People: the first profile is `me` on every device, so "Me" matches by id. On joining, a profile with the same name (case and spaces ignored) adopts the other device's id (`rekeyProfile`: runs, votes, models, hook marks, duo keys).
+- Crypto: 32-byte key in the link (base64url, 43 chars); box id = first 32 hex of SHA-256("hookme-sync|" + key); batches gzip (CompressionStream) then AES-GCM (12-byte IV), base64. The link is removed from the address bar as soon as it's read. Anyone with the link can read and add to your history: say "keep it private" (the share text does).
+- Relay: `relay/src/sync.js` `SyncCore` (append-only, 1 MB per batch, 50 MB per box, 4 MB pages, 180-day expiry after the last write) + `SyncBox` SQLite Durable Object (`SYNCS` binding, migration v2) + dev server routes. Checked in workerd (`wrangler dev`) and in the live test after deploy.
+- Tests: port "sync: …" (two engines + in-memory box: same-name merge, settings per device, same taste on both, no echo, an edited run carries over, ciphertext only, wrong key fails); relay 6/6; `tests/ui/sync.py` (two browsers + dev relay). 69/69 node; 16 UI tests clean.
+- Not handled (by design for v1): deleting a run or a person doesn't sync; two devices renaming the same person keep their own names; a profile with the same name but a *different* person on the other device gets merged (ask the user if this ever matters).
+
 ## Status (2026-12-16, web 3.2: rooms, "Friends anywhere" (menu item 11))
 - Setup → **Friends anywhere** → Start a room (6-character code, **Invite friends** = share sheet / copy link `…/HookMe/#room=CODE`) or join by code or link. Up to 5 people, each on their own phone, anywhere. Kid profiles can't join rooms (v1).
 - **Host** (`engine/group.js` `GroupService.addGuest`): each member's taste arrives (`GET /api/group/taste/{profile}` on their phone: newest 300 votes with tracks + fingerprints, ~1 KB per vote) and becomes a guest: profile `guest:<member id>` with `guest: true`, a PreferenceModel rebuilt from those votes, and `store.guestRuns` for the taste GP. Guests are never saved (`saveAll`/`saveProfilesNow` filter them), not listed in `/api/state`, and removed when the session finishes (`sessions.onGroupEnd`). Session: `POST /api/session { group: true, clean }` allows up to 5 listeners; clean lyrics if anyone asks for it; `next()` items carry `track` (wire form). The group rule (mix 0.5) picks; the A/B playoff is skipped in rooms.
@@ -100,7 +109,7 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 ### The 20-item enhancement menu (offered 2026-12-15 ~20:07; recorded here 21:55 because it was missing)
 Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 6 decades (2.9), 7 ten more (2.8), 8 presets (2.9), 17 Wi-Fi only (2.9), 10 preview on results (2.8), 12 share link (2.7), 9 more like this, 13 match card, 15 auto-export, 16 play on YouTube without saving, 18 lock-screen/headset controls, 19 fingerprint check, 20 diagnostics summary (all 3.0). 4 haptics already existed (`buzz`).
 11 two phones anywhere: done (relay 3.1, rooms 3.2).
-Open: 14 auto-sync between devices (L): can reuse the relay as a private "sync room" per person carrying the backup format.
+14 auto-sync between devices: done (3.3). **The 20-item menu is complete.**
 
 ### User's order (2026-12-15 20:28), in this sequence
 **21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
@@ -568,12 +577,12 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-16 (web 3.2). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
+Updated 2026-12-16 (web 3.3). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
 | Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py incl. profiles.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
 | User's 20-item enhancement menu (2026-12-15 20:07) and his order (see web 2.3 status) | **needed** |
-| relay/ (Worker, Durable Object, dev server, tests), .github/workflows/relay.yml, tests/sim_group.mjs, engine/group.js, app/room.js, tests/ui/room.py | **needed** |
+| relay/ (Worker, Durable Objects Room + SyncBox, dev server, tests), .github/workflows/relay.yml, tests/sim_group.mjs, engine/group.js, engine/sync.js, app/room.js, tests/ui/room.py, tests/ui/sync.py | **needed** |
 | Live relay https://hookme-relay.kessler-tom-two.workers.dev (Cloudflare account kessler.tom.two@gmail.com; GitHub secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) | **needed** (the app's default relay) |
 | lab/: C# reference app + simulator. Several web fixes are not mirrored there (see "Lab divergence" notes in web 1.0–1.3) | **needed** (algorithm reference; no new user features) |
 | User's phone/PC traces and CSV from 2026-12-15 (hookme-trace-…1657.jsonl, …1746.jsonl, HookMe_2026-12-15_1653.csv) | reference only (findings summarised in web 1.1–1.3) |
@@ -583,7 +592,7 @@ Updated 2026-12-16 (web 3.2). **The GitHub repo kesslertomtwo/hookme is the full
 | Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
 
 ### Working rules for this repo
-- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). All UI tests: smoke_web offline update youtube_flow kid_mode profiles undo seeds share presets more_like match_card media_session room (room.py needs `npm install` in relay/) (each exits non-zero on failure; smoke_web prints `errors: []`). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
+- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). All UI tests: smoke_web offline update youtube_flow kid_mode profiles undo seeds share presets more_like match_card media_session room sync (room.py and sync.py need `npm install` in relay/) (each exits non-zero on failure; smoke_web prints `errors: []`). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
 - After changing any shipped file: `node tools/build-sw.mjs` (sw.test fails otherwise). Bump `VERSION` in engine/model.js per release.
 - Measure before and after algorithm changes: `node tests/sim_variety.mjs 3 12 2` and `… 3 12 5`; for speed, `tests/ui/first_sample.py` and `tests/bench_next.mjs`.
 
