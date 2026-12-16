@@ -927,7 +927,7 @@ test('quick start: named artists are searched, fetched with their neighbours, st
   const isSeed = Prefetcher.seedOf(store.profiles[0].settings);
   let got = 0;
   for (let i = 0; i < 6; i++) got += (await ss.next(s.run.id, 2, new Map())).filter(x => isSeed(store.tracks.get(x.key))).length;
-  assert.ok(got >= 3, `seed samples in the first 12: ${got}`);
+  assert.ok(got >= 2, `seed samples in the first 12: ${got}`);   // avg 3.75 over 12 runs vs 0.6 without (web 2.9)
 });
 
 // ---------- web 2.6: undo the last vote ----------
@@ -987,4 +987,56 @@ test('10 more: appends new songs, keeps the first ones in place, no duplicates, 
   assert.equal(calls, 0, 'no network');
   assert.ok(more.playlist.slice(-10).every(p => typeof p.why === 'string' && p.why.length > 0), 'every new song says why');
   assert.equal((await e.api(`/api/runs/${run.id}`)).playlist.length, run.playlist.length + 10, 'kept');
+});
+
+// ---------- web 2.9: decade steering ----------
+test('decades: validated, lift the prior, stocked and sampled more than without', async () => {
+  const { Prefetcher, ClipCache } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const { DemoCatalog, withDemoAudio } = await import('../engine/demo.js');
+  const { priorFor } = await import('../engine/taste.js');
+  const { SessionService } = await import('../engine/sessions.js');
+  const { PlaylistBuilder } = await import('../engine/playlist.js');
+  assert.deepEqual(cleanSettings({ decades: [1980, '1970', 1985, 1900, 1980, 2030] }, ['en']).decades, [1970, 1980]);
+  const pr = priorFor(cleanSettings({ decades: [1980] }, ['en']));
+  assert.ok(pr({ genres: [], pop: 0.5, year: 1984 }) - pr({ genres: [], pop: 0.5, year: 2004 }) > 0.05);
+  const share = async decades => {
+    let hit = 0, n = 0;
+    for (let r = 0; r < 4; r++) {
+      const store = await AppStore.open(memoryBackend());
+      store.profiles[0].settings = cleanSettings({ ...defaultSettings(), cleanOnly: false, decades }, ['en']);
+      const cat = new DemoCatalog();
+      const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, withDemoAudio({ bytes: async () => ({ status: 404 }) }), cat, null), null);
+      await pf.runPass(null);
+      const ss = new SessionService(store, pf, pf.cache, pf.discovery, new PlaylistBuilder(cat, store));
+      const s = ss.start(['me'], 'Any');
+      for (let i = 0; i < 6; i++) for (const x of await ss.next(s.run.id, 2, new Map())) { n++; if (Math.floor(store.tracks.get(x.key).year / 10) * 10 === 1980) hit++; }
+    }
+    return hit / n;
+  };
+  const without = await share([]), withD = await share([1980]);
+  console.log(`decades: ${without.toFixed(2)} → ${withD.toFixed(2)}`);
+  assert.ok(withD > without && withD >= 0.4 && withD <= 0.6, `about half, not all: 1980s share of the first 12 samples: ${without.toFixed(2)} → ${withD.toFixed(2)}`);
+});
+
+test('Wi-Fi only: no background stocking on mobile data, but a session that runs dry still gets enough to play', async () => {
+  const { Prefetcher, ClipCache } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const { DemoCatalog, withDemoAudio } = await import('../engine/demo.js');
+  assert.equal(Prefetcher.onMobileData({ connection: { type: 'cellular' } }), true);
+  assert.equal(Prefetcher.onMobileData({ connection: { type: 'wifi', saveData: true } }), false);
+  assert.equal(Prefetcher.onMobileData({ connection: { saveData: true } }), true, 'Data Saver on, type unknown');
+  assert.equal(Prefetcher.onMobileData({}), false, "can't tell: download as usual");
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { connection: { type: 'cellular' } }, configurable: true });
+  try {
+    const store = await AppStore.open(memoryBackend());
+    store.profiles[0].settings = cleanSettings({ ...defaultSettings(), cleanOnly: false, wifiOnly: true }, ['en']);
+    const cat = new DemoCatalog();
+    const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, withDemoAudio({ bytes: async () => ({ status: 404 }) }), cat, null), null);
+    await pf.runPass(null);
+    assert.equal(pf.readyTracks().length, 0); assert.match(pf.status, /waiting for Wi-Fi/);
+    await pf.runPass(8);
+    assert.ok(pf.readyTracks().length >= 8, 'just enough to start');
+  } finally { if (had) Object.defineProperty(globalThis, 'navigator', had); else delete globalThis.navigator; }
 });

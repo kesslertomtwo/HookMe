@@ -237,3 +237,12 @@ body.kid .go .keys{display:none}
 #sharedFrom{margin:0 0 4px;color:var(--sun);font-weight:700}
 #sharedStart{font-size:22px;padding:14px 26px}
 .shareUrl{width:100%;margin-top:6px}
+
+/* Decades + presets (web 2.9) */
+.presets{margin-top:12px}
+.presets .chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.preset{display:inline-flex;align-items:center}
+.preset .chip{border-radius:999px 0 0 999px;padding-right:10px}
+.preset .x{background:var(--stock-2);color:var(--mute);border-radius:0 999px 999px 0;padding:0 12px;min-height:38px;box-shadow:inset 0 0 0 2px var(--stock-3);font-size:18px}
+.preset .x:hover{color:var(--paper)}
+#presetNew{color:var(--sun);font-weight:600;font-size:14px}

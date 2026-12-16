@@ -1,5 +1,5 @@
 // Clip cache and background stocking: port of ClipCache.cs and Prefetcher.cs. Clip bytes live in IndexedDB.
-import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres, cleanOk, KIDS_GENRE } from './model.js';
+import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres, cleanOk, KIDS_GENRE, steerOf } from './model.js';
 import { joint } from './taste.js';
 import { TasteService } from './discovery.js';
 import { AUDIO_VERSION } from './store.js';
@@ -226,10 +226,11 @@ export class Prefetcher {
 
   /** Quick start: songs from the artists the listener named (and their neighbours) to keep ready. */
   static SeedMin = 12;
-  static seedSig(s) { return (s.seedArtists ?? []).map(a => a.id).join(','); }
-  static seedOf(s) { const ids = new Set((s.seedArtists ?? []).map(a => a.id)); return t => !!t.source?.startsWith('seed:') && ids.has(t.source.slice(5)); }
+  // "Steering" songs: from the artists the listener named (web 2.5) or from the decades they picked (web 2.9).
+  static seedSig(s) { return [...(s.seedArtists ?? []).map(a => a.id), ...(s.decades ?? [])].join(','); }
+  static seedOf(s) { return steerOf(s); }
   seedShort(s, ready = this.readyTracks()) {
-    if (!s.seedArtists?.length) return 0;
+    if (!s.seedArtists?.length && !s.decades?.length) return 0;
     const isSeed = Prefetcher.seedOf(s);
     return Math.max(0, Prefetcher.SeedMin - ready.filter(isSeed).length);
   }
@@ -245,8 +246,19 @@ export class Prefetcher {
   /** Resolves when no pass is running (tests and the simulator). */
   async idle() { while (this.passing) await this.passing.catch(() => {}); }
 
+  /**
+   * "Download on Wi-Fi only" (web 2.9). Only Chrome on Android says what kind of connection it has
+   * (navigator.connection.type); elsewhere this can't tell and downloads as usual. Data Saver counts as mobile data.
+   */
+  static onMobileData(nav = globalThis.navigator) {
+    const c = nav?.connection;
+    return !!c && (c.type === 'cellular' || (c.saveData === true && c.type !== 'wifi' && c.type !== 'ethernet'));
+  }
+
   async #pass(minReady) {
     const { ids, models, s } = this.context();
+    // A session that has nothing to play still gets "just enough to start" (minReady), even on mobile data.
+    if (s.wifiOnly && minReady == null && Prefetcher.onMobileData()) { this.status = `waiting for Wi-Fi (${this.readyTracks().length} clips ready)`; return; }
     const keep = this.protected();
     this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s, { pendingOk: true }); }, keep);
     // "Clean lyrics only": rate cached clips nobody has checked yet (they wait, unplayed, until rated). Up to 60 a pass.
@@ -277,7 +289,7 @@ export class Prefetcher {
       seedNeed = Math.min(seedNeed, [...this.store.tracks.values()].filter(t => seedTrack(t) && !this.store.clips.has(t.key) && wanted(t, models, s, { pendingOk: true })).length);
     if (ready >= target && missing === 0 && lovedNeed === 0 && seedNeed === 0) { this.status = `ready (${ready} clips)`; return; }
     const need = Math.max(target - ready, 4 * missing, lovedNeed, seedNeed);
-    const lovedTrack = t => t.genres.some(g => lovedShort.has(g)) || (seedNeed > 0 && seedTrack(t));
+    const lovedTrack = t => t.genres.some(g => lovedShort.has(g));
     const fresh = t => t.genres.length > 0 && t.genres.every(g => !present.has(g) && !disliked.has(g));
     const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s, { pendingOk: true }));
     const stockable = list => {   // how many of these fit under the quota
@@ -320,7 +332,11 @@ export class Prefetcher {
     // Score at most MaxScored candidates (songs from new genres first, the rest a random sample), yielding to the page
     // every 40, so a big catalog never freezes the screen (8,000 candidates took ~0.8 s here, ~4 s on a phone).
     const eligible = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)));
-    const first = eligible.filter(t => lovedTrack(t) || (missing > 0 && fresh(t))), firstSet = new Set(first);
+    // Steering songs (named artists, picked decades) get a head start only up to what's missing: a decade playlist
+    // brings ~100 songs, and stocking them all first made a run 96 % that decade (web 2.9).
+    const steer = seedNeed > 0 ? eligible.filter(t => seedTrack(t) && !lovedTrack(t)) : [];
+    for (let i = steer.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [steer[i], steer[j]] = [steer[j], steer[i]]; }
+    const first = [...eligible.filter(t => lovedTrack(t) || (missing > 0 && fresh(t))), ...steer.slice(0, seedNeed * 2)], firstSet = new Set(first);
     const rest = eligible.filter(t => !firstSet.has(t));
     for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
     const candidates = [...first, ...rest].slice(0, Math.max(Prefetcher.MaxScored, first.length));

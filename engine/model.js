@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '2.8-web';
+export const VERSION = '2.9-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -39,6 +39,17 @@ export function newTrack(o) {
   };
 }
 
+/** Decade of a year (1987 → 1980), or null. */
+export const decadeOf = y => (y == null ? null : Math.floor(y / 10) * 10);
+
+/** "Steering" songs: from the artists the listener named (web 2.5) or the decades they picked (web 2.9). */
+export function steerOf(s) {
+  const ids = new Set((s.seedArtists ?? []).map(a => a.id)), decades = new Set(s.decades ?? []);
+  return t => (!!t.source?.startsWith('seed:') && ids.has(t.source.slice(5))) || (decades.size > 0 && decades.has(decadeOf(t.year)));
+}
+/** At most this share of samples are steering songs, so "more 80s" never means "only 80s". */
+export const SteerShare = 0.5;
+
 /** "Clean lyrics only": only songs known to be clean. Unknown counts as not clean (a child may be choosing). */
 export const cleanOk = (t, s) => !s.cleanOnly || t.explicit === false;
 
@@ -50,11 +61,14 @@ export const isPositive = v => v === 'Love' || v === 'Keep' || v === 'Hooked';
 /** Deezer's "Kids" genre. Kid mode always loves it. */
 export const KIDS_GENRE = 95;
 
+/** What a preset remembers (not who's listening, the region or the artists named). */
+export const PRESET_KEYS = ['budgetMinutes', 'sampleSeconds', 'playlistLength', 'adventure', 'popularity', 'range', 'decades', 'lovedGenres', 'hatedGenres', 'cleanOnly', 'languages', 'allowUnknownLanguage'];
+
 export function defaultSettings() {
   return {
     sampleSeconds: 4, budgetMinutes: 2.5, playlistLength: 30, adventure: 0.35, popularity: 0.5, range: 0.5,
     blind: false, cleanOnly: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
-    country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250, kid: false, seedArtists: [],
+    country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250, kid: false, seedArtists: [], decades: [], presets: [], wifiOnly: false,
   };
 }
 
@@ -76,6 +90,14 @@ export function cleanSettings(s, knownLangs) {
   // Quick start (web 2.5): up to 5 artists the listener named, as { id, name } from the artist search.
   s.seedArtists = (Array.isArray(s.seedArtists) ? s.seedArtists : []).filter(a => a && /^[\w:-]{1,40}$/.test(String(a.id)) && typeof a.name === 'string' && a.name.trim())
     .map(a => ({ id: String(a.id), name: a.name.trim().slice(0, 80) })).filter((a, i, all) => all.findIndex(b => b.id === a.id) === i).slice(0, 5);
+  // Decade steering (web 2.9): decades the listener wants more of, e.g. [1970, 1980].
+  s.decades = [...new Set((Array.isArray(s.decades) ? s.decades : []).map(Number).filter(d => d >= 1950 && d <= 2020 && d % 10 === 0))].sort();
+  s.wifiOnly = !!s.wifiOnly;
+  // Presets (web 2.9): named bundles of mood + run settings, e.g. "Car with kids". Up to 8.
+  s.presets = (Array.isArray(s.presets) ? s.presets : []).filter(p => p && typeof p.name === 'string' && p.name.trim()).slice(0, 8).map(p => {
+    const c = cleanSettings({ ...(p.s ?? {}), presets: [], kid: false }, knownLangs);   // kid rules apply to the profile, not the preset
+    return { name: p.name.trim().slice(0, 30), mood: MOODS.includes(p.mood) ? p.mood : 'Any', s: Object.fromEntries(PRESET_KEYS.map(k => [k, c[k]])) };
+  });
   // Kid mode (web 2.4): clean lyrics, kids' music loved, short runs and playlists. Forced here so every part of the
   // engine sees the same rules; turning kid mode off leaves these values for the grown-up to change.
   s.kid = !!s.kid;

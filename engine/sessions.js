@@ -1,5 +1,5 @@
 // Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
-import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL, songId } from './model.js';
+import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL, songId, steerOf, SteerShare } from './model.js';
 import { pick, overlap, GenreWindow } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
@@ -160,9 +160,23 @@ export class SessionService {
     const recentGenres = s.served.slice(-GenreWindow).map(k => this.store.tracks.get(k)?.genres).filter(Boolean);
     const ctx = { progress: s.served.length / Math.max(1, s.planned), adventure: settings.adventure, playlistLength: settings.playlistLength,
       recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng, disliked: dislikedGenres(models) };
-    const r = pick(rest, count - picks.length, gps, this.taste.itemOf, ctx);
+    const want = count - picks.length, r = pick(rest, want, gps, this.taste.itemOf, ctx);
     s.lastPhase = r.phase;
-    picks.push(...r.picks); traces.push(...r.trace);
+    let got = r.picks, tr = r.trace;
+    // Steering (named artists, picked decades) lifts those songs; this keeps them to about half of the samples.
+    if (settings.seedArtists?.length || settings.decades?.length) {
+      const isSteer = steerOf(settings), recent = s.served.slice(-8).map(k => this.store.tracks.get(k)).filter(Boolean);
+      let allowed = Math.max(0, Math.round(SteerShare * (recent.length + want)) - recent.filter(isSteer).length);
+      const keep = got.filter(t => !isSteer(t) || allowed-- > 0);
+      if (keep.length < got.length) {
+        const taken = new Set(keep.map(t => t.key));
+        const r2 = pick(rest.filter(t => !isSteer(t) && !taken.has(t.key)), got.length - keep.length, gps, this.taste.itemOf, ctx);
+        const keys = new Set([...taken, ...r2.picks.map(t => t.key)]);
+        tr = [...tr, ...r2.trace].filter(x => keys.has(x.key));
+        got = [...keep, ...r2.picks];
+      }
+    }
+    picks.push(...got); traces.push(...tr);
     return { picks, traces, crowd };
   }
 

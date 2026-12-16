@@ -281,6 +281,7 @@ export function overlap(a, b, reference) {
 /** Settings-based prior: most random music isn't your thing; loved genres and your popularity taste lift it. */
 /** Artists the listener named to start from (and their neighbours) get the same lift as a loved genre. */
 export const priorFor = s => {
-  const seeds = new Set((s.seedArtists ?? []).map(a => a.id));
-  return x => -0.15 + (x.genres.some(g => s.lovedGenres.includes(g)) ? 0.3 : 0) + (x.seed && seeds.has(x.seed) ? 0.3 : 0) + 0.4 * (0.5 - Math.abs(x.pop - s.popularity));
+  const seeds = new Set((s.seedArtists ?? []).map(a => a.id)), decades = new Set(s.decades ?? []);
+  return x => -0.15 + (x.genres.some(g => s.lovedGenres.includes(g)) ? 0.3 : 0) + (x.seed && seeds.has(x.seed) ? 0.3 : 0)
+    + (decades.size && x.year != null && decades.has(Math.floor(x.year / 10) * 10) ? 0.2 : 0) + 0.4 * (0.5 - Math.abs(x.pop - s.popularity));
 };

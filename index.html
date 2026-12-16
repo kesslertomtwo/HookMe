@@ -35,6 +35,8 @@
     <div>
       <h2>How do you want to feel?</h2>
       <div id="moods" class="moods"></div>
+      <div class="presets" role="group" aria-label="Presets"><div id="presetChips" class="chips"></div>
+        <form id="presetAdd" class="whoAdd" hidden><input id="presetName" placeholder="Name, e.g. Car with kids" maxlength="30" autocomplete="off"><button>Save</button><button type="button" class="link" id="presetCancel">Cancel</button></form></div>
     </div>
     <div class="go">
       <p id="plan" class="plan"></p>
@@ -67,6 +69,7 @@
     </details>
 
     <details class="fold"><summary>Steer it</summary>
+      <div class="row"><label>More from these decades <span class="muted">(about half the samples; none picked = any)</span></label><div id="decades" class="chips"></div></div>
       <div id="sliders"></div>
     </details>
 
@@ -101,6 +104,7 @@
 
     <details class="fold"><summary>Your data</summary>
       <p class="muted">Your votes, history and taste live in this browser. To use them on another phone or computer, save a backup here and load it there. Loading adds to what's already there.</p>
+      <div class="row"><label><input type="checkbox" id="wifiOnly"> Download songs on Wi-Fi only <span class="muted">(Android Chrome can tell; other browsers download as usual)</span></label></div>
       <div class="actions"><button id="backupBtn" class="ghost">Save a backup</button><button id="importBtn" class="ghost">Load a backup</button></div>
       <input type="file" id="importFile" accept=".json,application/json" multiple hidden>
       <p class="muted">From the PC app: load the files in <code>%LOCALAPPDATA%\HookMe</code> (profiles.json, runs.json, tracks.json and the model files). Select them all at once.</p>

@@ -121,7 +121,7 @@ $('#whoAdd').onsubmit = async e => {
 function renderMoods() {
   $('#moods').innerHTML = MOODS.map(([id, name, sub]) =>
     `<button class="mood" data-m="${id}" aria-pressed="${id === mood}">${name}<small>${sub}</small></button>`).join('');
-  $('#moods').querySelectorAll('.mood').forEach(b => b.onclick = () => { mood = b.dataset.m; renderMoods(); warmSoon(); });
+  $('#moods').querySelectorAll('.mood').forEach(b => b.onclick = () => { mood = b.dataset.m; renderMoods(); if (settings) renderPresets(); warmSoon(); });
 }
 
 const SLIDERS = [
@@ -148,6 +148,8 @@ function renderSettings() {
     if (fmts[k]) $(`#v-${k}`).textContent = fmts[k](r.value);
     planLine(); saveSoon();
   });
+  $('#wifiOnly').checked = settings.wifiOnly;
+  $('#wifiOnly').onchange = () => { settings.wifiOnly = $('#wifiOnly').checked; saveSoon(); };
   $('#kid').checked = settings.kid;
   $('#kid').onchange = async () => {
     clearTimeout(saveTimer);
@@ -165,7 +167,43 @@ function renderSettings() {
   $('#blind').onchange = () => { settings.blind = $('#blind').checked; saveSoon(); };
   $('#compare').checked = settings.compareHookFinders;
   $('#compare').onchange = () => { settings.compareHookFinders = $('#compare').checked; saveSoon(); };
-  renderGenres(); renderRegion(); renderSeeds(); planLine();
+  renderGenres(); renderRegion(); renderSeeds(); renderDecades(); renderPresets(); planLine();
+}
+// ---------- presets (web 2.9): mood + run settings under a name ----------
+const PRESET_KEYS = ['budgetMinutes', 'sampleSeconds', 'playlistLength', 'adventure', 'popularity', 'range', 'decades', 'lovedGenres', 'hatedGenres', 'cleanOnly', 'languages', 'allowUnknownLanguage'];
+const presetNow = () => JSON.stringify([mood, PRESET_KEYS.map(k => settings[k])]);
+function renderPresets() {
+  const list = settings.presets ?? [], now = presetNow();
+  $('#presetChips').innerHTML = list.map((p, i) => `<span class="preset"><button class="chip" data-i="${i}" aria-pressed="${JSON.stringify([p.mood, PRESET_KEYS.map(k => p.s[k])]) === now}">${esc(p.name)}</button><button class="x" data-i="${i}" aria-label="Delete preset ${esc(p.name)}">×</button></span>`).join('')
+    + (list.length < 8 ? '<button class="link" id="presetNew">Save these settings as a preset</button>' : '');
+  $('#presetChips').querySelectorAll('.chip').forEach(b => b.onclick = () => {
+    const p = list[+b.dataset.i];
+    settings = { ...settings, ...structuredClone(p.s) }; mood = p.mood;
+    renderMoods(); renderSettings(); saveSoon();
+  });
+  $('#presetChips').querySelectorAll('.x').forEach(b => b.onclick = () => { settings.presets = list.filter((_, i) => i !== +b.dataset.i); renderPresets(); saveSoon(); });
+  if ($('#presetNew')) $('#presetNew').onclick = () => { $('#presetAdd').hidden = false; $('#presetChips').hidden = true; $('#presetName').focus(); };
+}
+$('#presetCancel').onclick = () => { $('#presetAdd').hidden = true; $('#presetChips').hidden = false; };
+$('#presetAdd').onsubmit = e => {
+  e.preventDefault();
+  const name = $('#presetName').value.trim();
+  if (!name) return;
+  const p = { name, mood, s: Object.fromEntries(PRESET_KEYS.map(k => [k, structuredClone(settings[k])])) };
+  settings.presets = [...(settings.presets ?? []).filter(x => x.name !== name), p].slice(-8);
+  $('#presetName').value = ''; $('#presetAdd').hidden = true; $('#presetChips').hidden = false;
+  renderPresets(); saveSoon();
+};
+
+function renderDecades() {
+  const list = settings.decades ?? [];
+  $('#decades').innerHTML = [1960, 1970, 1980, 1990, 2000, 2010, 2020].map(d =>
+    `<button class="chip" data-d="${d}" aria-pressed="${list.includes(d)}">${d < 2000 ? `${String(d).slice(2)}s` : `${d}s`}</button>`).join('');
+  $('#decades').querySelectorAll('.chip').forEach(b => b.onclick = () => {
+    const d = +b.dataset.d;
+    settings.decades = list.includes(d) ? list.filter(x => x !== d) : [...list, d].sort();
+    renderDecades(); saveSoon();
+  });
 }
 
 // ---------- quick start: artists you like ----------
@@ -257,6 +295,7 @@ function hookLine() {
 }
 
 function saveSoon() {
+  renderPresets?.();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     const p = await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });

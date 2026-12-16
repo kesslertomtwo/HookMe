@@ -210,6 +210,16 @@ export class Discovery {
           found.push(...(await this.cat.artistTop(rel.id, rel.name, 3, genres, a.name)).map(tag));
       } catch { /* one artist failing shouldn't stop the rest */ }
     }
+    // Decades: charts are mostly new songs, so older decades come from "<decade> hits" playlists. A song with no
+    // release year takes the decade's first year (only the decade feeds the model).
+    for (const d of s.decades ?? []) {
+      try {
+        const label = d >= 2000 ? `${d}s` : `${String(d).slice(2)}s`;
+        for (const pl of (await this.cat.searchPlaylists(`${label} hits`, 3)).slice(0, 2))
+          for (const t of await this.cat.playlistTracks(pl.id, 50, [], null))
+            found.push({ ...t, year: t.year ?? d, source: t.source || `decade:${d}` });
+      } catch { /* keep going */ }
+    }
     return this.merge(found, models);
   }
 
