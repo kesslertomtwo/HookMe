@@ -725,6 +725,26 @@ async function loadHistory() {
   $('#runs').querySelectorAll('button').forEach(b => b.onclick = async () => { renderResult(await api(`/api/runs/${b.dataset.r}`)); show('result'); });
 }
 
+// ---------- your data: backup and import ----------
+$('#backupBtn').onclick = async () => {
+  try { const f = await api('/api/backup'); download(f.name, f.type, f.text); $('#dataMsg').textContent = `Saved ${f.name}.`; }
+  catch (e) { $('#dataMsg').textContent = e.message; }
+};
+$('#importBtn').onclick = () => $('#importFile').click();
+$('#importFile').onchange = async () => {
+  const picked = [...$('#importFile').files];
+  $('#importFile').value = '';
+  if (!picked.length) return;
+  $('#dataMsg').textContent = 'Loading…';
+  try {
+    const files = await Promise.all(picked.map(async f => ({ name: f.name, text: await f.text() })));
+    const r = await api('/api/import', { method: 'POST', body: { files } });
+    $('#dataMsg').textContent = `Added ${r.runs} runs with ${r.votes} votes, ${r.tracks} songs${r.profiles ? `, ${r.profiles} people` : ''}. Your taste profile was rebuilt from all votes.` +
+      (r.skipped.length ? ` Skipped: ${r.skipped.join(', ')}.` : '');
+    await refreshState(); renderProfiles(); renderSettings(); warm = null; warmSoon(0);
+  } catch (e) { $('#dataMsg').textContent = e.message; }
+};
+
 document.querySelectorAll('.diagBtn').forEach(b => b.onclick = async () => {
   await engineReady;
   await engine.store.saveAll();

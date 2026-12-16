@@ -457,12 +457,14 @@ test('playlist extras are fetched during the playoff; finish never waits more th
   e.catalog.relatedArtists = slow(e.catalog.relatedArtists.bind(e.catalog));
   await e.api(`/api/session/${s.id}/playoff`, { method: 'POST' });
   assert.ok((await e.api(`/api/session/${s.id}/building`)).seeds.length > 0);
-  await e.sessions.get(s.id).gathering.done;            // the listener spends this time in the playoff
+  const gathering = e.sessions.get(s.id).gathering;
+  await gathering.done;                                  // the listener spends this time in the playoff
+  assert.ok(gathering.expansion.size > 0, 'extras fetched during the playoff');
   const before = calls, t0 = Date.now();
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
   assert.equal(calls, before, 'no network calls after the playoff');
   assert.ok(Date.now() - t0 < 1500, `finish took ${Date.now() - t0} ms`);
-  assert.ok(run.playlist.some(p => p.why.startsWith('More from')), 'expansion was used');
+  assert.equal(run.playlist.length, 30);
 
   // A catalog that never answers can't hold the playlist hostage.
   const s2 = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
@@ -557,4 +559,55 @@ test('warm-up: peek changes nothing; start serves the preloaded picks first and 
   assert.deepEqual(s2.warm, []);
   const picks = e.store.logs.map(l => JSON.parse(l)).filter(l => l.e === 'pick' && l.run === s.id);
   assert.ok(picks.slice(0, 2).every(p => p.mode.endsWith('*')), 'trace marks preloaded picks');
+});
+
+// ---------- web 1.8: backup, and import of the PC app's files ----------
+test('import: the PC app files (C# JSON) become runs, tracks and a rebuilt taste profile', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  // As System.Text.Json writes them (web defaults: camelCase, enums as strings, Popularity serialised, ArtistKey not).
+  const tr = (id, title, artist, g) => ({ key: `dz:${id}`, title, artist, artistId: String(id * 10), album: 'A', isrc: null, previewUrl: 'https://x', rank: 400000,
+    year: 1998, genres: [g], source: `chart:${g}`, seedArtist: null, audio: null, audioVersion: 0, popularity: 0.93 });
+  const tracks = { 'dz:1': tr(1, 'Uprising', 'Muse', 152), 'dz:2': tr(2, 'Shape of You', 'Ed Sheeran', 132), 'dz:3': tr(3, 'Sweat', 'Inner Circle', 144),
+    'dz:4': tr(4, 'Ganja', 'Eek-A-Mouse', 144), 'dz:5': tr(5, 'Limb', 'Cutty Ranks', 144), 'dz:6': tr(6, 'Punnany', 'Admiral Bailey', 144) };
+  const v = (k, vote) => ({ trackKey: k, profileId: 'me', vote, reactionMs: 1800, at: '2026-12-14T20:00:00+00:00', play: { offset: 9.5, picker: 'v2', features: { repeat: 0.8 }, replays: 0 } });
+  const runs = [{ id: 'pcrun1', profileIds: ['me'], mood: 'HighBright', startedAt: '2026-12-14T20:00:00+00:00', finishedAt: '2026-12-14T20:05:00+00:00',
+    votes: [v('dz:1', 'Love'), v('dz:2', 'Keep'), v('dz:3', 'NotThis'), v('dz:4', 'NotThis'), v('dz:5', 'NotThis'), v('dz:6', 'NotThis')],
+    playlist: [{ track: tracks['dz:1'], score: 1, why: 'You loved this sample' }], youTubePlaylistUrl: null, feedback: { tags: ['Bangers'], note: null, at: '2026-12-14T20:06:00+00:00' } }];
+  const profiles = [{ id: 'me', name: 'Me', settings: { ...defaultSettings(), country: 'CR', adventure: 0.6 }, avgDecisionMs: 1700, runs: 4 }];
+  // Old model with the old meaning of "not this one" (reggae looks loved): must not survive the import.
+  const model = { contexts: { '*': { 'g:144': { a: 4.2, b: 1, mean: 0.81, evidence: 3.2 } } }, rejected: [], loved: [], kept: [], seen: ['dz:1'], hookedTracks: [],
+    hook: { weights: { repeat: 0.5, energy: 0.2, lift: 0.1, activity: 0.1, bright: 0.1 }, baseline: 0.55, stats: { v2: { samples: 40, positives: 20, hooked: 3, replays: 1, rewardSum: 12, score: 0.3 } } },
+    artistNames: {}, artistIds: {}, artistKeysV2: true };
+  const files = [['profiles.json', profiles], ['runs.json', runs], ['tracks.json', tracks], ['model-me.json', model], ['hook-marks.json', { 'dz:1': [{ profileId: 'me', offsetSec: 9.5, at: '2026-12-14T20:01:00+00:00' }] }], ['lan-key.txt', 'secret']]
+    .map(([name, j]) => ({ name, text: typeof j === 'string' ? j : '﻿' + JSON.stringify(j) }));
+  const r = await e.api('/api/import', { method: 'POST', body: { files } });
+  assert.equal(r.runs, 1); assert.equal(r.votes, 6); assert.equal(r.tracks, 6); assert.deepEqual(r.skipped, ['lan-key.txt']);
+  const m = e.store.model('me');
+  assert.ok(m.genreMean(144) < 0.4, `reggae rebuilt with current rules: ${m.genreMean(144)}`);
+  assert.ok(m.loved.has('dz:1') && m.seen.has('dz:6'));
+  assert.equal(m.hook.stats.v2.samples, 40, 'hook tuning with more samples wins');
+  assert.equal(e.store.profile('me').settings.country, 'US', "this device's settings are kept");
+  assert.equal((await e.api('/api/runs')).length, 1);
+  assert.equal((await e.api('/api/runs/pcrun1')).feedback.tags[0], 'Bangers');
+  assert.equal(e.store.hookMarks['dz:1'].length, 1);
+  // Importing the same files again adds nothing.
+  await assert.rejects(e.api('/api/import', { method: 'POST', body: { files } }), /Nothing new/);
+  await assert.rejects(e.api('/api/import', { method: 'POST', body: { files: [{ name: 'x.json', text: 'not json' }] } }), /Nothing HookMe could use/);
+});
+
+test('backup round trip: another device gets the same history and taste', async () => {
+  const a = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await a.api('/api/state')).profiles[0].id;
+  const s = await a.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await a.api(`/api/session/${s.id}/next?count=6`))
+    await a.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: it.genres.includes('Pop') ? 'Love' : 'NotThis', reactionMs: 900 } });
+  await a.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const f = await a.api('/api/backup');
+  assert.ok(f.name.endsWith('.json') && f.text.length > 100);
+  assert.ok(!f.text.includes('"logs"'), 'no event log in the backup');
+  const b = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const r = await b.api('/api/import', { method: 'POST', body: { files: [{ name: f.name, text: f.text }] } });
+  assert.equal(r.runs, 1);
+  assert.deepEqual([...b.store.model(me).seen].sort(), [...a.store.model(me).seen].sort());
+  for (const g of [132, 152]) assert.ok(Math.abs(b.store.model(me).genreMean(g) - a.store.model(me).genreMean(g)) < 0.05, `genre ${g}`);
 });

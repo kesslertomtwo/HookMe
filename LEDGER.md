@@ -12,6 +12,15 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.8: move your data between devices; import the PC app's history)
+Each browser keeps its own IndexedDB, so the phone, the PC's Firefox and the PC app were three separate histories.
+- Setup → "Your data": **Save a backup** (`GET /api/backup`: profiles, runs, tracks incl. fingerprints, hook marks, pairs, artist context, hook tuning; no clips, no event log) and **Load a backup** (`POST /api/import`, multiple files).
+- Import also reads the PC app's own files from `%LOCALAPPDATA%\HookMe` (profiles.json, runs.json, tracks.json, model-*.json, hook-marks.json, pairs.json, artist-context.json). Others are skipped and named in the message (e.g. lan-key.txt).
+- Merge rules: runs are deduped by id; tracks merge (genres, ISRC, year, fingerprint); this device keeps its own profile settings; the hook tuning with more samples wins; artist context keeps the newer copy.
+- Preference beliefs are **rebuilt from all votes with the current rules** (`PreferenceModel.rebuild`), so the C# model's old "not this one = genre fine" beliefs never come back. Fingerprint stats are recomputed over all tracks.
+- Tests: C#-shaped fixtures (System.Text.Json web defaults, BOM, enums as strings) → 1 run, 6 votes, reggae belief < .4 after rebuild, re-import says "Nothing new"; backup round trip between two engines gives the same seen set and beliefs.
+- The flaky playoff test asserted that a "More from…" song made the final 30, which depends on ranking. It now asserts the extras were fetched during the playoff (0/10 failures).
+
 ## Status (2026-12-15, web 1.7: main thread stays free on a phone)
 Benchmark (this machine; a phone is about 4–6× slower): fitting the taste model with 320 observations and 5 kernel mixes took 124 ms; scoring 8,000 stocking candidates took 773 ms, all on the page's thread.
 - Within a session, the full kernel-mix selection (5 fits) runs every 8 votes (`TasteService.RefitEvery`). In between, the chosen mix is refit once. `next()` with 312 votes of history: median 94 → 48 ms, p90 102 → 81 ms (`tests/bench_next.mjs`). Like rates are unchanged within noise (sim: 67/63 % vs 68/64 %).
@@ -441,7 +450,7 @@ Updated 2026-12-15 (stage 1 code complete, web 1.0). **The GitHub repo kesslerto
 - Next: stage 2:
   1. YouTube through GIS (user creates a Web OAuth client)
   2. Diagnostics zip/report in the browser
-  3. PC export endpoint + import
+  3. ~~PC export endpoint + import~~ (done in web 1.8: import reads the PC app's files directly; no PC change needed)
 
   Then stage 3: relay + groups, with the lab simulator for N = 3–5 first.
 Note: `node --test tests/` (a directory) fails on this Node version; pass the files.

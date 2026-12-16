@@ -76,6 +76,14 @@
       <p class="muted">Tap once to love a genre, twice to never hear it.</p>
       <div id="genres" class="chips"></div>
     </details>
+
+    <details class="fold"><summary>Your data</summary>
+      <p class="muted">Your votes, history and taste live in this browser. To use them on another phone or computer, save a backup here and load it there. Loading adds to what's already there.</p>
+      <div class="actions"><button id="backupBtn" class="ghost">Save a backup</button><button id="importBtn" class="ghost">Load a backup</button></div>
+      <input type="file" id="importFile" accept=".json,application/json" multiple hidden>
+      <p class="muted">From the PC app: load the files in <code>%LOCALAPPDATA%\HookMe</code> (profiles.json, runs.json, tracks.json and the model files). Select them all at once.</p>
+      <p id="dataMsg" class="muted" aria-live="polite"></p>
+    </details>
   </div>
 </section>
 

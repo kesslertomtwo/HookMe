@@ -9,6 +9,7 @@ import { ClipCache, Prefetcher } from './prefetch.js';
 import { PlaylistBuilder, amazonCsv, amazonSearchUrl, youTubeSearchUrl } from './playlist.js';
 import { SessionService } from './sessions.js';
 import { DemoCatalog, withDemoAudio } from './demo.js';
+import { exportBackup, importFiles } from './backup.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
@@ -155,6 +156,18 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     }],
     ['POST', /^\/api\/runs\/([^/]+)\/feedback$/, (b, [id]) => runView(sessions.feedback(id, b?.tags ?? [], b?.note))],
     ['POST', /^\/api\/clientlog$/, b => { store.log('client', { kind: b?.kind ?? 'error', msg: b?.msg, ms: b?.ms, key: b?.key }); store.saveSoon(); return null; }],
+    ['GET', /^\/api\/backup$/, async () => {
+      await store.saveAll();
+      const d = new Date(), pad = n => String(n).padStart(2, '0');
+      return { file: true, type: 'application/json', name: `hookme-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`, text: JSON.stringify(exportBackup(store)) };
+    }],
+    ['POST', /^\/api\/import$/, async b => {
+      if (!Array.isArray(b?.files) || !b.files.length) throw bad('No files');
+      const r = importFiles(store, b.files.filter(f => typeof f?.name === 'string' && typeof f?.text === 'string'));
+      await store.saveAll();
+      prefetcher.kick();
+      return r;
+    }],
     ['GET', /^\/api\/calibration$/, () => ({ running: false, status: 'web', done: 0, total: 0, result: null })],
   ];
 
