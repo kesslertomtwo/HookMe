@@ -1,5 +1,5 @@
 // Clip cache and background stocking: port of ClipCache.cs and Prefetcher.cs. Clip bytes live in IndexedDB.
-import { Mood, artistKey, langAllowed, sessionSize } from './model.js';
+import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres } from './model.js';
 import { joint } from './taste.js';
 import { TasteService } from './discovery.js';
 import { AUDIO_VERSION } from './store.js';
@@ -106,9 +106,9 @@ export function genreCounts(tracks) {
 }
 /** Ready clips beyond the genre quota, newest first (the oldest stay: they may already be fingerprinted). */
 export function overQuota(ready, quota) {
-  const c = new Map(), out = [];
+  const q = typeof quota === 'function' ? quota : () => quota, c = new Map(), out = [];
   for (const t of ready) {
-    const over = t.genres.some(g => (c.get(g) ?? 0) >= quota);
+    const over = t.genres.some(g => (c.get(g) ?? 0) >= q(g));
     if (over) out.push(t.key); else for (const g of t.genres) c.set(g, (c.get(g) ?? 0) + 1);
   }
   return out;
@@ -184,49 +184,80 @@ export class Prefetcher {
     try { await this.passing; } finally { this.passing = null; }
   }
 
+  /** How many genres the stock should offer that the listener could still like: one lane = 2 … all over the map = 8. */
+  static genreGoal = s => Math.round(2 + 6 * s.range);
+
+  /** Genres with at least two ready clips that the listeners haven't turned down. */
+  openGenres(models, s, ready = this.readyTracks()) {
+    const disliked = dislikedGenres(models), c = genreCounts(ready), open = new Set();
+    for (const [g, n] of c) if (n >= 2 && !disliked.has(g) && !s.hatedGenres.includes(g)) open.add(g);
+    return open;
+  }
+
+  /** Mid-session: if turned-down genres leave too little to rotate through, stock new genres in the background. */
+  widenIfNarrow() {
+    if (this.passing || Date.now() - (this._lastWiden ?? 0) < 20_000) return;
+    const { models, s } = this.context();
+    if (this.openGenres(models, s).size >= Prefetcher.genreGoal(s)) return;
+    this._lastWiden = Date.now();
+    this.runPass(null).catch(e => { this.lastError = e.message ?? String(e); });
+  }
+  /** Resolves when no pass is running (tests and the simulator). */
+  async idle() { while (this.passing) await this.passing.catch(() => {}); }
+
   async #pass(minReady) {
     const { ids, models, s } = this.context();
     const keep = this.protected();
     this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s); }, keep);
-    const quota = genreQuota(this.target(), s.range);
-    for (const k of overQuota(this.readyTracks(), quota)) if (!keep.has(k)) this.cache.remove(k);
+    // Genre quota; a genre the listener keeps turning down gets a quarter of it (web 1.3: it held ~70 % of the stock).
+    const disliked = dislikedGenres(models), base = genreQuota(this.target(), s.range);
+    const quotaOf = g => disliked.has(g) ? Math.max(2, Math.ceil(base / 4)) : base;
+    const full = (t, counts) => t.genres.some(g => (counts.get(g) ?? 0) >= quotaOf(g));
+    for (const k of overQuota(this.readyTracks(), quotaOf)) if (!keep.has(k)) this.cache.remove(k);
     const target = minReady ?? this.target();
-    let ready = this.readyTracks().length;
-    if (ready >= target) { this.status = `ready (${ready} clips)`; return; }
-    const need = target - ready;
-    // Only songs whose genres still have room count as stock-able, so a one-sided pool triggers fresh discovery.
+    const readyNow = this.readyTracks(), ready = readyNow.length;
+    const present = new Set(genreCounts(readyNow).keys()), open = this.openGenres(models, s, readyNow);
+    const missing = minReady == null ? Math.max(0, Prefetcher.genreGoal(s) - open.size) : 0;
+    if (ready >= target && missing === 0) { this.status = `ready (${ready} clips)`; return; }
+    const need = Math.max(target - ready, 4 * missing);
+    const fresh = t => t.genres.length > 0 && t.genres.every(g => !present.has(g) && !disliked.has(g));
     const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s));
     const stockable = list => {   // how many of these fit under the quota
       const counts = genreCounts(this.readyTracks());
       let n = 0;
       for (const t of list) {
-        if (t.genres.some(g => (counts.get(g) ?? 0) >= quota)) continue;
+        if (full(t, counts)) continue;
         for (const g of t.genres) counts.set(g, (counts.get(g) ?? 0) + 1);
         n++;
       }
       return n;
     };
+    const newGenres = list => new Set(list.filter(fresh).flatMap(t => t.genres)).size;
     let pool = uncached();
-    for (let i = 0; i < 3 && stockable(pool) < need * 2; i++) {
+    for (let i = 0; i < 3 && (stockable(pool) < need * 2 || newGenres(pool) < missing); i++) {
       this.status = 'discovering music';
-      if (await this.discovery.expand(models, s) === 0 && i > 0) break;
+      // Short of genres: draw only genres not stocked yet and not turned down, charts only (fast).
+      // Turned-down genres are never drawn again (they return as old votes fade); their Adventure bonus used to
+      // make them about as likely as a genre never heard.
+      const added = await this.discovery.expand(models, s, newGenres(pool) < missing ? { exclude: new Set([...present, ...disliked]), chartsOnly: true } : { exclude: disliked });
+      if (added === 0 && i > 0) break;
       pool = uncached();
     }
     this.status = `caching ${need} clips`;
-    const want = Math.min(pool.length, Math.trunc(need * 1.3));
     // Stock what the taste map finds promising *or* uncertain (upper confidence bound): good samples and good probes.
+    // When short of genres, songs from new genres go first.
     const taste = new TasteService(this.store), gps = ids.map(p => taste.build(p, Mood.Any)), perArtist = new Map();
     const picks = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)))
-      .map(t => { const j = joint(gps.map(g => g.predict(taste.itemOf(t)))); return { t, v: j.mu + 0.8 * j.sd + 0.05 * this.rng() }; })
+      .map(t => { const j = joint(gps.map(g => g.predict(taste.itemOf(t)))); return { t, v: j.mu + 0.8 * j.sd + 0.05 * this.rng() + (missing > 0 && fresh(t) ? 10 : 0) }; })
       .sort((a, b) => b.v - a.v)
       .filter(x => { const k = artistKey(x.t), n = (perArtist.get(k) ?? 0) + 1; perArtist.set(k, n); return n <= 2; })
-      .slice(0, want).map(x => x.t);
+      .map(x => x.t);
     let got = 0, next = 0;
     const stocked = genreCounts(this.readyTracks());
     const worker = async () => {
       while (next < picks.length && got < need) {
         const t = picks[next++];
-        if (t.genres.some(g => (stocked.get(g) ?? 0) >= quota)) continue;
+        if (full(t, stocked)) continue;
         for (const g of t.genres) stocked.set(g, (stocked.get(g) ?? 0) + 1);   // reserve before the download
         try { if (await this.cache.ensure(t, s.country)) got++; else for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }
         catch { for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }

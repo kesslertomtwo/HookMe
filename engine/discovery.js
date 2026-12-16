@@ -111,9 +111,9 @@ export function genreWeight(g, models, s) {
  * always get a place, up to k − 2 of them so at least two slots stay open for discovery; the rest are drawn by weight.
  * (Before: a loved genre could miss the draw, and then the whole run, about 1 first run in 3 on the demo catalog.)
  */
-export function pickGenres(genres, models, s, rng = Math.random) {
+export function pickGenres(genres, models, s, rng = Math.random, exclude = null) {
   const k = Math.round(2 + 6 * s.range);
-  const weighted = genres.map(g => ({ id: g.id, w: genreWeight(g.id, models, s) })).filter(x => x.w > 0);
+  const weighted = genres.filter(g => !exclude?.has(g.id)).map(g => ({ id: g.id, w: genreWeight(g.id, models, s) })).filter(x => x.w > 0);
   const picked = [];
   const loved = weighted.filter(x => s.lovedGenres.includes(x.id));
   for (let i = loved.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [loved[i], loved[j]] = [loved[j], loved[i]]; }
@@ -147,12 +147,16 @@ export class Discovery {
     return [...g];
   }
 
-  /** Adds new, unseen tracks to the store. Returns how many were added. */
-  async expand(models, s) {
+  /**
+   * Adds new, unseen tracks to the store. Returns how many were added.
+   * opts.exclude: genre ids not to draw (already stocked, or turned down); opts.chartsOnly: skip the artist expansion.
+   */
+  async expand(models, s, opts = {}) {
     const found = [];
-    for (const gid of pickGenres(await this.genres(), models, s, this.rng)) {
+    for (const gid of pickGenres(await this.genres(), models, s, this.rng, opts.exclude ?? null)) {
       try { found.push(...await this.cat.genreChart(gid, 100, s.country)); } catch { /* one bad genre shouldn't stop the pass */ }
     }
+    if (opts.chartsOnly) return this.merge(found, models);
     // Follow liked artists into their neighbours. Familiar follows more seeds; indie goes one hop further out.
     const seeds = Math.round(6 - 4 * s.adventure);
     const top = [], seenKeys = new Set();

@@ -11,6 +11,27 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.3: turned-down genres are not variety filler)
+The web 1.2 trace showed 8 likes in 52 samples. The genre cap (3 of 8) kept rotating Cumbia (8 rejections) and Reggae back in, because the stock held about 7 genres, ~70 % of them ones the user was rejecting.
+- `dislikedGenres(models)`: belief mean < .4 with evidence ≥ 1, i.e. about 4 "not this one" with no like, or 1 "not this genre". Any listener counts (duo). Softer than a ban (sunk/hated): it fades as votes decay.
+- `taste.pick` tiers (`ctx.disliked`): 0 free, 1 genre-capped, 2 turned down, 3 both. A capped genre the listener likes beats a turned-down one as variety filler; turned-down genres still play when nothing else is on hand (trace field `disliked: true`). Without `ctx.disliked` the rule is exactly C# (golden vectors pass). **Lab divergence.**
+- Stocking:
+  - A turned-down genre's quota is a quarter of the normal one (min 2).
+  - Turned-down genres are excluded from every discovery draw. Before, the Adventure bonus made them about as likely as a never-heard genre.
+  - `openGenres` = genres with ≥ 2 ready clips not turned down or hated. Goal = round(2 + 6·Range). When short, a charts-only discovery draw takes genres not stocked yet and not turned down, and stocks songs from new genres first (4 clips per missing genre), even if the stock count is already met.
+  - `widenIfNarrow()` runs that in the background during a session (at most every 20 s).
+- `tests/sim_variety.mjs [sessions] [seeds] [liked genres]` (demo catalog, listener likes N genres at 70 %). Rejected-genre share = samples from a genre the listener doesn't like and has rejected 3+ times.
+
+  | | s1 | s2 | s3 |
+  |---|---|---|---|
+  | 2 liked, before | 1 % rej, 35 % likes | 25 %, 47 % | 32 %, 46 % |
+  | 2 liked, web 1.3 | 1 %, 35 % | 18 %, 50 % | **4 %, 68 %** |
+  | 5 liked, before | 0 %, 55 % | 2 %, 61 % | 8 %, 64 % |
+  | 5 liked, web 1.3 | 0 %, 55 % | 2 %, 61 % | 7 %, 64 % |
+
+  Broad listeners are unchanged (8.2 vs 8.3 genres heard in s3). The 2-liked listener hears 3.5 genres in s3 because the demo has only 10 genres and they reject 8; the live catalog has ~25, so widening finds new ones.
+- Tests 41/41.
+
 ## Status (2026-12-15, web 1.2: no hang before the playlist)
 User: "a little pause after the final playoff spoils the magic". Trace (PC Firefox): last playoff answer 23:45:39, playlist 23:46:08. The wait was the playlist's artist expansion: up to 6 liked artists × (top songs + related + 3 × related top songs) Deezer JSONP calls, one after another, started only at finish.
 - `PlaylistBuilder.gather()` = the network part. It starts at `/playoff`, i.e. as soon as sampling ends, and runs while the listener does the playoff. Seeds run in parallel, related artists in parallel; the Deezer throttle still spaces the requests.
@@ -22,7 +43,7 @@ User: "a little pause after the final playoff spoils the magic". Trace (PC Firef
   1. 44 of 52 samples ran in Guard mode (≤ 1 like in the last 4), and the hit rate was 8 of 52 likes.
   2. The pool held about 7 genres; with genre cap 3 of 8 (Range .65), the cap kept forcing Cumbia (8 rejections) and Reggae back in, because there was too little else to rotate through.
 
-  Next: when the pool has too few genres for the cap, discovery should fetch more genres rather than let the cap pick from disliked ones.
+  Fixed in web 1.3.
 
 ## Status (2026-12-15, web 1.1: fixes from the first phone trace)
 User: "lots of reggae regardless of my choices, lots of Asian music". Trace of 2 runs (no loved/hated genres set, range .5): 28 of 32 votes were NotThis; never KillGenre.

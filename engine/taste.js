@@ -178,7 +178,8 @@ export const Phase = { Probe: 'Probe', Focus: 'Focus', Guard: 'Guard', Explore: 
 export const GenreWindow = 8;
 export const genreCap = range => Math.round(4 - 2 * clamp(range, 0, 1));
 export const probeFraction = (adventure, history) => (0.15 + 0.2 * clamp(adventure, 0, 1)) / (1 + history / 60);
-/** ctx: { progress, adventure, playlistLength, recentPositives: bool[], historyCount, recentGenres?: number[][], range = .5, rng?: () => number } */
+/** ctx: { progress, adventure, playlistLength, recentPositives: bool[], historyCount, recentGenres?: number[][], range = .5, rng?: () => number,
+ *        disliked?: Set<genre> (web only: genres the listener has clearly turned down; see pick) } */
 export const exploreChance = c => clamp((0.55 - 0.6 * c.progress) / (1 + c.historyCount / 40), 0.08, 0.55) * (0.6 + 0.8 * clamp(c.adventure, 0, 1));
 
 export function phaseFor(c) {
@@ -232,26 +233,30 @@ export function pick(pool, n, models, itemOf, c) {
   const theBar = bar(items.map(i => joint(gps.map(g => g.predict(i.x))).mu), c.playlistLength);
   const artists = new Set();
   const window = (c.recentGenres ?? []).slice(-(GenreWindow - 1)).map(g => [...g]);
-  const cap = genreCap(c.range ?? 0.5), range = c.range ?? 0.5;
+  const cap = genreCap(c.range ?? 0.5), range = c.range ?? 0.5, disliked = c.disliked?.size ? c.disliked : null;
   for (let round = 0; round < n && items.length > 0; round++) {
     const mode = (phase === Phase.Focus || phase === Phase.Explore) && c.rng && c.rng() < exploreChance(c) ? Phase.Probe : phase;
     const counts = new Map();
     for (const gs of window) for (const g of gs) counts.set(g, (counts.get(g) ?? 0) + 1);
-    let best = -1, bestScore = -Infinity, bestCapped = true;
+    // Tiers (web 1.3): 0 = free, 1 = genre capped, 2 = a genre the listener has clearly turned down, 3 = both.
+    // A capped genre the listener likes beats filling the slot with one they keep rejecting; a turned-down genre
+    // comes back only when nothing else is on hand. Without ctx.disliked this is exactly the C# rule (golden vectors).
+    let best = -1, bestScore = -Infinity, bestTier = 4, bestCapped = true;
     for (let i = 0; i < items.length; i++) {
       const j = joint(gps.map(g => g.predict(items[i].x)));
       const genres = items[i].t.genres;
       let repeats = 0, capped = false;
       for (const g of genres) { const k = counts.get(g) ?? 0; repeats += k; if (k >= cap) capped = true; }
+      const tier = (disliked && genres.length > 0 && genres.every(g => disliked.has(g)) ? 2 : 0) + (capped ? 1 : 0);
       const s = score(mode, j, theBar, c.adventure) - (artists.has(items[i].t.artistKey) ? 0.3 : 0) - (0.05 + 0.1 * range) * repeats;
-      if (best < 0 || (bestCapped && !capped) || (capped === bestCapped && s > bestScore)) { bestScore = s; best = i; bestCapped = capped; }
+      if (best < 0 || tier < bestTier || (tier === bestTier && s > bestScore)) { bestScore = s; best = i; bestTier = tier; bestCapped = capped; }
     }
     if (best < 0) break;
     const chosen = items[best];
     const preds = gps.map(g => g.predict(chosen.x)), jc = joint(preds);
     let rep = 0; for (const g of chosen.t.genres) rep += counts.get(g) ?? 0;
     trace.push({ key: chosen.t.key, mode: mode === phase ? phase : `${phase}>Probe`, mu: round3(jc.mu), sd: round3(jc.sd),
-      p: preds.map(p => round3(TasteGP.pLike(p))), score: round3(bestScore), capped: bestCapped, rep });
+      p: preds.map(p => round3(TasteGP.pLike(p))), score: round3(bestScore), capped: bestCapped, rep, ...(bestTier >= 2 ? { disliked: true } : {}) });
     picks.push(chosen.t);
     artists.add(chosen.t.artistKey);
     window.push([...chosen.t.genres]);

@@ -477,3 +477,61 @@ test('playlist extras are fetched during the playoff; finish never waits more th
     assert.equal(r2.playlist.length, 30, 'the pool still fills the playlist');
   } finally { PlaylistBuilder.GatherWaitMs = 4000; }
 });
+
+// ---------- web 1.3: turned-down genres are not variety filler ----------
+import { dislikedGenres } from '../engine/model.js';
+import { pick, TasteGP, DefaultParams } from '../engine/taste.js';
+
+test('disliked = about four misses with no like (or one "not this genre"); a like in between keeps it open', () => {
+  const m = new PreferenceModel(), v = (k, g, vote) => m.applyVote(T(k, [g], 'a' + k), vote, 3000, 4000, Mood.Any);
+  for (let i = 0; i < 3; i++) v('c' + i, 71, 'NotThis');
+  assert.ok(!dislikedGenres([m]).has(71), 'three misses: not yet');
+  v('c3', 71, 'NotThis');
+  assert.ok(dislikedGenres([m]).has(71), 'four misses: turned down');
+  for (let i = 0; i < 4; i++) v('b' + i, 153, 'NotThis');
+  v('b9', 153, 'Love');
+  assert.ok(!dislikedGenres([m]).has(153), 'a love keeps the genre open');
+  v('k', 65, 'KillGenre');
+  assert.ok(dislikedGenres([m]).has(65));
+});
+
+test('when the genre cap bites, a liked capped genre beats a turned-down one; without the set it is the C# rule', () => {
+  const tr = (key, g) => ({ key, artistKey: key, genres: [g] });
+  const pool = [tr('liked', 1), tr('cumbia', 71)];
+  const item = t => ({ key: t.key, audio: null, genres: t.genres, artistKey: t.key, pop: 0.5, year: null, lang: '?', ctx: null });
+  const gp = new TasteGP([], () => 0, 'Any', { ...DefaultParams });
+  const ctx = { progress: 0.9, adventure: 0.3, playlistLength: 30, recentPositives: [true, false, true, true], historyCount: 50,
+    recentGenres: [[1], [1], [1]], range: 0.5 };   // genre 1 already at the cap (3)
+  assert.equal(pick(pool, 1, [gp], item, ctx).picks[0].key, 'cumbia', 'C# rule: the cap rotates into anything');
+  const r = pick(pool, 1, [gp], item, { ...ctx, disliked: new Set([71]) });
+  assert.equal(r.picks[0].key, 'liked');
+  assert.equal(pick([tr('cumbia', 71)], 1, [gp], item, { ...ctx, disliked: new Set([71]) }).trace[0].disliked, true, 'still plays when nothing else is on hand');
+});
+
+test('stocking: turned-down genres shrink to a quarter share, and a narrow stock fetches new genres', async () => {
+  const { Prefetcher, ClipCache, genreQuota } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const store = await AppStore.open(memoryBackend());
+  store.profiles[0].settings = { ...defaultSettings(), range: 0.5 };
+  const genres = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => ({ id, name: 'g' + id }));
+  const charts = [];
+  const cat = {
+    genres: async () => genres,
+    genreChart: async g => { charts.push(g); return Array.from({ length: 30 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })); },
+    relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
+  };
+  const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
+  const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, http, cat, null), null);
+  // Stock holds genres 1–3 only; the listener turned down 2 and 3.
+  for (const g of [1, 2, 3]) for (const t of await cat.genreChart(g)) store.tracks.set(t.key, t);
+  const m = store.model('me');
+  for (const g of [2, 3]) for (let i = 0; i < 5; i++) m.applyVote(T(`x${g}-${i}`, [g], `z${g}${i}`), 'NotThis', 3000, 4000, Mood.Any);
+  charts.length = 0;
+  await pf.runPass(null);
+  const ready = pf.readyTracks(), c = new Map();
+  for (const t of ready) c.set(t.genres[0], (c.get(t.genres[0]) ?? 0) + 1);
+  const base = genreQuota(pf.target(), 0.5);
+  assert.ok((c.get(2) ?? 0) <= Math.ceil(base / 4) && (c.get(3) ?? 0) <= Math.ceil(base / 4), JSON.stringify(Object.fromEntries(c)));
+  assert.ok(pf.openGenres([m], store.profiles[0].settings).size >= Prefetcher.genreGoal(store.profiles[0].settings), `open genres ${JSON.stringify(Object.fromEntries(c))}`);
+  assert.ok(!charts.includes(2) && !charts.includes(3), 'turned-down genres are not fetched again to widen');
+});

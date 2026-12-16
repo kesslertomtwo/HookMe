@@ -1,5 +1,5 @@
 // Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
-import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language } from './model.js';
+import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres } from './model.js';
 import { pick, overlap, GenreWindow } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
@@ -117,9 +117,10 @@ export class SessionService {
     const history = Math.min(...gps.map(g => g.count)) - byTrack.size;
     const recentGenres = s.served.slice(-GenreWindow).map(k => this.store.tracks.get(k)?.genres).filter(Boolean);
     const ctx = { progress: s.served.length / Math.max(1, s.planned), adventure: settings.adventure, playlistLength: settings.playlistLength,
-      recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng };
+      recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng, disliked: dislikedGenres(models) };
     const r = pick(rest, count - picks.length, gps, this.taste.itemOf, ctx);
     s.lastPhase = r.phase;
+    this.prefetcher.widenIfNarrow();   // turned-down genres leave too little to rotate through: fetch new ones in the background
     picks.push(...r.picks); traces.push(...r.trace);
     const first = s.served.length;
     s.served.push(...picks.map(p => p.key));
@@ -127,7 +128,7 @@ export class SessionService {
       const tr = traces.find(x => x.key === t.key) ?? {};
       this.store.log('pick', { run: s.run.id, i: first + i, key: t.key, title: t.title, artist: t.artist, genres: t.genres.map(g => names.get(g) ?? String(g)),
         src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
-        mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, pool: pool.length });
+        mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, disliked: tr.disliked, pool: pool.length });
     });
     return picks.map(t => this.toDto(t, names, crowd.get(t.key)?.offset ?? null));
   }

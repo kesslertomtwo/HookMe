@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '1.2-web';
+export const VERSION = '1.3-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -228,6 +228,23 @@ export class PreferenceModel {
     }
     return m;
   }
+}
+
+/**
+ * Genres any of these listeners has clearly turned down: belief mean < 0.4 with evidence ≥ 1 (about four "not this one"
+ * with no like, or one "not this genre"). Softer than a ban: such a genre is never variety filler and gets a smaller
+ * share of the stock, but it still plays when nothing else is on hand, and it recovers as old votes fade.
+ */
+export function dislikedGenres(models) {
+  const out = new Set();
+  for (const m of models) {
+    for (const f of Object.keys(m.contexts[GLOBAL] ?? {})) {
+      if (!f.startsWith('g:')) continue;
+      const [a, b] = m.blended(Mood.Any, f);
+      if (a + b - 2 >= 1 && a / (a + b) < 0.4) out.add(+f.slice(2));
+    }
+  }
+  return out;
 }
 
 /** Taste similarity of two listeners in [0,1]: cosine of genre/artist/language leanings over shared features. */
