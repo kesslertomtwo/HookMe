@@ -105,11 +105,12 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     ['POST', /^\/api\/session$/, b => {
       if (b?.converge) throw bad('Two-phone mode comes back with the relay (stage 3). Use "Two on this device" for now.');
       if (!MOODS.includes(b?.mood ?? 'Any')) throw bad('Unknown mood');
-      const s = sessions.start(b?.profileIds ?? [], b?.mood ?? 'Any');
+      const s = sessions.start(b?.profileIds ?? [], b?.mood ?? 'Any', Array.isArray(b?.warm) ? b.warm.filter(w => typeof w?.key === 'string') : null);
       const primary = store.profile(s.profileIds[0]);
       return { id: s.run.id, planned: s.planned, sampleSeconds: primary.settings.sampleSeconds, hookWeights: { ...store.model(primary.id).hook.weights },
-        compareHookFinders: primary.settings.compareHookFinders, joinCode: null };
+        compareHookFinders: primary.settings.compareHookFinders, joinCode: null, warm: s.warm };
     }],
+    ['POST', /^\/api\/warmup$/, async b => sessions.peek(b?.profileIds ?? [], MOODS.includes(b?.mood) ? b.mood : 'Any', clamp(+(b?.count ?? 2) || 2, 1, 4), await genreNames())],
     ['GET', /^\/api\/session\/([^/]+)\/next$/, async (_, [id], q) => sessions.next(id, clamp(+(q.get('count') ?? 4) || 4, 1, 10), await genreNames())],
     ['POST', /^\/api\/session\/([^/]+)\/vote$/, (v, [id]) => {
       if (!VOTES.includes(v?.vote)) throw bad('Unknown vote');

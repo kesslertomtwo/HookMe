@@ -134,10 +134,11 @@ export const byPopularityFit = (artists, s) => [...artists].sort((a, b) =>
 export class Discovery {
   constructor(catalog, store, signals, rng = Math.random) { this.cat = catalog; this.store = store; this.signals = signals; this.rng = rng; }
 
+  /** Stored list at once (refreshed once per page load in the background); the network only on the very first run. */
   async genres() {
-    if (this.store.genres.length > 0 && this._fresh) return this.store.genres;
-    try { const g = await this.cat.genres(); if (g.length) { this.store.genres = g; this._fresh = true; } }
-    catch { /* offline: keep the stored list */ }
+    const refresh = () => this._refresh ??= this.cat.genres().then(g => { if (g.length) this.store.genres = g; }).catch(() => { this._refresh = null; });
+    if (this.store.genres.length > 0) { refresh(); return this.store.genres; }
+    await refresh();
     return this.store.genres;
   }
 

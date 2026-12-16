@@ -53,7 +53,8 @@ export class SessionService {
   models(s) { return s.profileIds.map(id => this.store.model(id)); }
   settings(s) { return this.store.profile(s.profileIds[0]).settings; }
 
-  start(profileIds, mood) {
+  /** warm: what peek() returned for the same settings, preloaded by the page; the first next() serves it if still valid. */
+  start(profileIds, mood, warm = null) {
     if (!Array.isArray(profileIds) || profileIds.length < 1 || profileIds.length > 2) throw err('One or two profiles');
     if (new Set(profileIds).size !== profileIds.length) throw err('Pick two different people');
     const primary = this.store.profile(profileIds[0]);
@@ -63,8 +64,19 @@ export class SessionService {
       votes: [], playlist: [], youTubePlaylistUrl: null, feedback: null };
     const s = { run, profileIds: [...profileIds], mood, planned: sessionSize(primary.settings, primary.avgDecisionMs), served: [], lost: new Set(), pairs: [], lastPhase: null };
     this.sessions.set(run.id, s);
+    // Preloaded by the page (peek with the same settings): serve them first, if they are still ready and unjudged.
+    const ready = new Map(this.prefetcher.readyTracks().map(t => [t.key, t]));
+    s.warm = (warm ?? []).filter(w => ready.has(w.key)).slice(0, 4).map(w => w.key);
+    s.served.push(...s.warm);
     this.store.log('session_start', { run: run.id, app: VERSION, mood, planned: s.planned, settings: primary.settings, ready: this.prefetcher.readyTracks().length,
       profiles: profileIds.map(id => ({ id, name: this.store.profile(id).name, runs: this.store.profile(id).runs, votes: this.store.model(id).seen.size })) });
+    const names = new Map(this.store.genres.map(g => [g.id, g.name]));
+    (warm ?? []).filter(w => s.warm.includes(w.key)).forEach((w, i) => {
+      const t = ready.get(w.key), tr = w.trace ?? {};
+      this.store.log('pick', { run: run.id, i, key: t.key, title: t.title, artist: t.artist, genres: t.genres.map(g => names.get(g) ?? String(g)),
+        src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
+        mode: `${tr.mode ?? '?'}*`, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, disliked: tr.disliked, pool: ready.size });
+    });
     return s;
   }
 
@@ -100,6 +112,35 @@ export class SessionService {
       await this.prefetcher.runPass(s.served.length + count + 6);
       pool = poolNow();
     }
+    const { picks, traces, crowd } = this.#choose(s, count, pool);
+    this.prefetcher.widenIfNarrow();   // turned-down genres leave too little to rotate through: fetch new ones in the background
+    const first = s.served.length;
+    s.served.push(...picks.map(p => p.key));
+    picks.forEach((t, i) => {
+      const tr = traces.find(x => x.key === t.key) ?? {};
+      this.store.log('pick', { run: s.run.id, i: first + i, key: t.key, title: t.title, artist: t.artist, genres: t.genres.map(g => names.get(g) ?? String(g)),
+        src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
+        mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, disliked: tr.disliked, pool: pool.length });
+    });
+    return picks.map(t => this.toDto(t, names, crowd.get(t.key)?.offset ?? null));
+  }
+
+  /**
+   * What a new session with these settings would play first, without starting it (no decay, nothing served). The page
+   * calls this on open and when settings change, decodes the clips, and passes them back to start() as `warm`.
+   */
+  peek(profileIds, mood, count, names) {
+    if (!Array.isArray(profileIds) || profileIds.length < 1 || profileIds.length > 2) return [];
+    const primary = this.store.profile(profileIds[0]);
+    const s = { profileIds, mood, planned: sessionSize(primary.settings, primary.avgDecisionMs), served: [], lost: new Set(), run: { votes: [] } };
+    const pool = this.prefetcher.readyTracks();
+    if (pool.length < count) return [];
+    const { picks, traces, crowd } = this.#choose(s, count, pool);
+    return picks.map(t => ({ ...this.toDto(t, names, crowd.get(t.key)?.offset ?? null), trace: traces.find(x => x.key === t.key) ?? null }));
+  }
+
+  #choose(s, count, pool) {
+    const models = this.models(s), settings = this.settings(s);
     const crowd = this.crowd(s.profileIds);
     // Reserved slots: up to 1 in 5 samples go to songs similar listeners got hooked on, if they pass this listener's vetoes.
     const picks = [], traces = [];
@@ -120,17 +161,8 @@ export class SessionService {
       recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng, disliked: dislikedGenres(models) };
     const r = pick(rest, count - picks.length, gps, this.taste.itemOf, ctx);
     s.lastPhase = r.phase;
-    this.prefetcher.widenIfNarrow();   // turned-down genres leave too little to rotate through: fetch new ones in the background
     picks.push(...r.picks); traces.push(...r.trace);
-    const first = s.served.length;
-    s.served.push(...picks.map(p => p.key));
-    picks.forEach((t, i) => {
-      const tr = traces.find(x => x.key === t.key) ?? {};
-      this.store.log('pick', { run: s.run.id, i: first + i, key: t.key, title: t.title, artist: t.artist, genres: t.genres.map(g => names.get(g) ?? String(g)),
-        src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
-        mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, disliked: tr.disliked, pool: pool.length });
-    });
-    return picks.map(t => this.toDto(t, names, crowd.get(t.key)?.offset ?? null));
+    return { picks, traces, crowd };
   }
 
   toDto(t, names, hookOffset = null) {

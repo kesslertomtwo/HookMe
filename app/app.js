@@ -54,6 +54,7 @@ function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
   if (id === 'history') loadHistory();
   if (id === 'join') renderJoin();
+  if (id === 'setup') warmSoon();
 }
 document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dataset.go));
 
@@ -86,7 +87,7 @@ function renderProfiles() {
 function renderMoods() {
   $('#moods').innerHTML = MOODS.map(([id, name, sub]) =>
     `<button class="mood" data-m="${id}" aria-pressed="${id === mood}">${name}<small>${sub}</small></button>`).join('');
-  $('#moods').querySelectorAll('.mood').forEach(b => b.onclick = () => { mood = b.dataset.m; renderMoods(); });
+  $('#moods').querySelectorAll('.mood').forEach(b => b.onclick = () => { mood = b.dataset.m; renderMoods(); warmSoon(); });
 }
 
 const SLIDERS = [
@@ -177,15 +178,17 @@ function saveSoon() {
   saveTimer = setTimeout(async () => {
     const p = await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });
     Object.assign(profile(p1()), p);
+    warmSoon(100);
   }, 400);
 }
 
-$('#p1').onchange = () => { settings = structuredClone(profile(p1()).settings); renderSettings(); };
+$('#p1').onchange = () => { settings = structuredClone(profile(p1()).settings); renderSettings(); warmSoon(); };
 $('#modeSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
   mode = b.dataset.mode;
   $('#modeSeg').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
   $('#p2row').hidden = mode !== 'duo';
   $('#modeHelp').textContent = MODE_HELP[mode];
+  warmSoon();
 });
 $('#addProfile').onsubmit = async e => {
   e.preventDefault();
@@ -201,9 +204,12 @@ let ctx;
 const audio = () => (ctx ??= new AudioContext());
 let current = null;
 
+// Decoding needs no running audio: before the first tap (warm-up) an offline context decodes; the buffers play anywhere.
+let offlineDecoder;
+const decoder = () => ctx ?? (offlineDecoder ??= new OfflineAudioContext(2, 1, 44100));
 async function loadSample(item) {
   const buf = await clipBuffer(item.clipUrl);
-  const decoded = await audio().decodeAudioData(buf);
+  const decoded = await decoder().decodeAudioData(buf);
   // Which window to play: where a similar listener got hooked > a window already chosen for this clip >
   // the new hook finder or (for half the samples while comparing) the old loudness picker.
   let offset = item.offset, picker = 'cached', features = null;
@@ -211,9 +217,11 @@ async function loadSample(item) {
   else if (offset == null) {
     const chans = [...Array(decoded.numberOfChannels)].map((_, i) => decoded.getChannelData(i));
     const mono = mixdown(chans), randomness = 0.2 + 0.4 * settings.adventure;
-    picker = session?.compareHookFinders && Math.random() < 0.5 ? 'v1' : 'v2';
+    const compare = session ? session.compareHookFinders : settings.compareHookFinders;
+    const weights = session ? session.hookWeights : state?.hookFinder?.[p1()]?.weights;
+    picker = compare && Math.random() < 0.5 ? 'v1' : 'v2';
     if (picker === 'v1') offset = pickWindow(mono, decoded.sampleRate, settings.sampleSeconds, { randomness });
-    else ({ offset, features } = pickHook(mono, decoded.sampleRate, settings.sampleSeconds, { randomness, weights: session?.hookWeights }));
+    else ({ offset, features } = pickHook(mono, decoded.sampleRate, settings.sampleSeconds, { randomness, weights }));
     api('/api/clip-offset', { method: 'POST', body: { key: item.key, offset } }).catch(() => {});
   }
   offset = Math.min(offset, Math.max(0, decoded.duration - settings.sampleSeconds));
@@ -289,6 +297,20 @@ async function analysisLoop() {
   }
 }
 
+// ---------- warm-up: the first samples are chosen and decoded while you look at the setup screen ----------
+// Same choice the session would make (engine peek); Start hands them over, so the first sample plays at once.
+let warm = null, warmTimer;
+const warmSig = () => JSON.stringify([players(), mood, settings]);
+function warmSoon(ms = 500) { clearTimeout(warmTimer); warmTimer = setTimeout(warmUp, ms); }
+async function warmUp() {
+  if (session && !finishing) return;
+  const sig = warmSig();
+  if (warm?.sig === sig) return;
+  const items = await api('/api/warmup', { method: 'POST', body: { profileIds: players(), mood, count: 2 } }).catch(() => []);
+  if (sig !== warmSig()) return;                         // settings moved on meanwhile; a newer warm-up is queued
+  warm = items.length ? { sig, items, samples: items.map(it => loadSample(it).catch(() => null)) } : null;
+}
+
 // ---------- session ----------
 let session, queue = [], loading = 0, done = 0, finishing = false;
 
@@ -315,9 +337,17 @@ $('#startBtn').onclick = async () => {
     clearTimeout(saveTimer);
     await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });
     const converge = mode === 'converge';
-    const s = await api('/api/session', { method: 'POST', body: { profileIds: players(), mood, converge } });
+    const w = warm?.sig === warmSig() ? warm : null;
+    warm = null;
+    const s = await api('/api/session', { method: 'POST', body: { profileIds: players(), mood, converge,
+      warm: w?.items.map(i => ({ key: i.key, trace: i.trace })) } });
     session = { ...s, players: players(), converge };
     queue = []; done = 0; finishing = false;
+    // Preloaded samples the engine accepted go first (a clip that failed to decode frees its slot, as usual).
+    for (const [i, it] of (w?.items ?? []).entries()) {
+      if (!s.warm?.includes(it.key)) continue;
+      queue.push(w.samples[i].then(x => x ?? (api(`/api/session/${s.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {}), null)));
+    }
     renderVoteRows();
     $('#matchLine').hidden = true;
     show('play');
@@ -711,7 +741,9 @@ window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.leng
   renderProfiles(); renderMoods(); renderSettings();
   genres = await api('/api/genres').catch(() => []);
   renderGenres();
-  setInterval(() => { if (!$('#setup').hidden) refreshState(); }, 5000);
+  warmSoon(0);
+  // Until there is something to preload (first run: the cache is still filling), keep trying.
+  setInterval(() => { if (!$('#setup').hidden) { refreshState(); if (!warm && state?.cache?.ready >= 2) warmSoon(0); } }, 5000);
   analysisLoop();
   renderCalibration();
 })();

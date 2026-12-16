@@ -11,6 +11,15 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.4: first samples preloaded on the setup screen)
+User: "a little slow prior to the first load: preload when the page opens".
+- `sessions.peek(profileIds, mood, count)` makes the same choice a new session would (same `#choose`, progress 0), without decay, runs++ or serving. It returns samples with their pick trace. Route: `POST /api/warmup`.
+- The page warms up 500 ms after open and after any change (settings saved, mood, mode, listener, back to setup). Decoding uses an OfflineAudioContext (44.1 kHz), so no tap is needed; the decoded buffers play in the real context. The hook window is picked during warm-up too.
+- Start sends `warm: [{key, trace}]` only if the settings signature still matches. The engine checks the keys are still ready, marks them served at once (so `next` never repeats them) and logs them as picks with mode `…*`. A preload that fails to decode frees its slot (`/lost`).
+- Genres: the stored list is returned at once and refreshed in the background (was a JSONP round trip on every page load before the setup screen filled in).
+- `tests/ui/first_sample.py` (4× CPU throttle, demo): tap → first sample **530–990 ms → 14–46 ms**.
+- Tests 42/42.
+
 ## Status (2026-12-15, web 1.3: turned-down genres are not variety filler)
 The web 1.2 trace showed 8 likes in 52 samples. The genre cap (3 of 8) kept rotating Cumbia (8 rejections) and Reggae back in, because the stock held about 7 genres, ~70 % of them ones the user was rejecting.
 - `dislikedGenres(models)`: belief mean < .4 with evidence ≥ 1, i.e. about 4 "not this one" with no like, or 1 "not this genre". Any listener counts (duo). Softer than a ban (sunk/hated): it fades as votes decay.

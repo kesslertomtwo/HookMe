@@ -535,3 +535,26 @@ test('stocking: turned-down genres shrink to a quarter share, and a narrow stock
   assert.ok(pf.openGenres([m], store.profiles[0].settings).size >= Prefetcher.genreGoal(store.profiles[0].settings), `open genres ${JSON.stringify(Object.fromEntries(c))}`);
   assert.ok(!charts.includes(2) && !charts.includes(3), 'turned-down genres are not fetched again to widen');
 });
+
+// ---------- web 1.4: first samples preloaded on the setup screen ----------
+test('warm-up: peek changes nothing; start serves the preloaded picks first and never twice', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await e.prefetcher.runPass(null);
+  const runs = e.store.profile(me).runs, seen = e.store.model(me).seen.size;
+  const w = await e.api('/api/warmup', { method: 'POST', body: { profileIds: [me], mood: 'Any', count: 2 } });
+  assert.equal(w.length, 2);
+  assert.ok(w[0].trace?.mode, 'carries the pick trace');
+  assert.equal(e.store.profile(me).runs, runs, 'no run counted'); assert.equal(e.store.model(me).seen.size, seen);
+  const again = await e.api('/api/warmup', { method: 'POST', body: { profileIds: [me], mood: 'Any', count: 2 } });
+  assert.deepEqual(again.map(x => x.key), w.map(x => x.key), 'same settings, same choice');
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any', warm: w.map(x => ({ key: x.key, trace: x.trace })) } });
+  assert.deepEqual(s.warm, w.map(x => x.key));
+  const next = await e.api(`/api/session/${s.id}/next?count=4`);
+  assert.ok(next.every(x => !s.warm.includes(x.key)), 'preloaded samples are not served again');
+  // A stale preload (already judged) is ignored.
+  const s2 = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any', warm: [{ key: 'demo:nope' }] } });
+  assert.deepEqual(s2.warm, []);
+  const picks = e.store.logs.map(l => JSON.parse(l)).filter(l => l.e === 'pick' && l.run === s.id);
+  assert.ok(picks.slice(0, 2).every(p => p.mode.endsWith('*')), 'trace marks preloaded picks');
+});
