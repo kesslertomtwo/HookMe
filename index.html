@@ -192,6 +192,7 @@
       <button id="ytBtn" class="ghost">YouTube playlist</button>
       <a id="amazonBtn" class="btn ghost" href="#">Amazon Music file (CSV)</a>
       <button id="copyBtn" class="ghost">Copy as text</button>
+      <button id="shareBtn" class="ghost">Share link</button>
     </div>
   </div>
   <p id="exportMsg" class="note" hidden></p>
@@ -203,6 +204,23 @@
     <div class="actions"><button id="fbSave">Save feedback</button>
       <button class="ghost diagBtn">Export diagnostics</button><span id="fbMsg" class="muted"></span></div>
   </div>
+</section>
+
+<!-- SHARED: a playlist someone sent as a link (#p=…) -->
+<section id="shared" class="screen" hidden>
+  <div class="resultHead">
+    <div>
+      <p class="muted" id="sharedFrom"></p>
+      <h2 id="sharedTitle"></h2>
+      <p id="sharedMeta" class="muted"></p>
+    </div>
+    <div class="actions">
+      <button id="sharedStart" class="big">Find my own version</button>
+      <button id="sharedCopy" class="ghost">Copy as text</button>
+    </div>
+  </div>
+  <p class="muted" id="sharedHow"></p>
+  <ol id="sharedTracks" class="tracks"></ol>
 </section>
 
 <!-- TASTE: what HookMe has learned -->

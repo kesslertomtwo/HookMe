@@ -2,6 +2,7 @@ import { pickWindow, pickHook, mixdown, describeClip, DESCRIPTOR_VERSION } from 
 import { createEngine } from '../engine/api.js';
 import { idbBackend } from '../engine/store.js';
 import { browserHttp } from '../engine/catalog.js';
+import { encodeShare, decodeShare, shareSeeds, SHARE_PREFIX } from '../engine/share.js';
 
 // The web app runs the whole engine in this page: api() calls go to engine/api.js instead of a server.
 // ?demo uses the offline demo catalog (generated tones) in its own storage, for trying things out and for tests.
@@ -53,6 +54,7 @@ const buzz = ms => { try { navigator.vibrate?.(ms); } catch {} };
 // ---------- setup ----------
 function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.hidden = s.id !== id);
+  if (id !== 'shared' && location.hash.startsWith(SHARE_PREFIX)) history.replaceState(null, '', location.pathname + location.search);
   if (id === 'history') loadHistory();
   if (id === 'taste') loadTaste();
   if (id === 'join') renderJoin();
@@ -820,17 +822,59 @@ $('#amazonBtn').addEventListener('click', async e => {
   'The ISRC column makes the matches exact.');
 });
 
-$('#copyBtn').onclick = async () => {
-  const text = run.playlist.map((t, i) => `${i + 1}. ${t.artist} – ${t.title}`).join('\n');
-  try { await navigator.clipboard.writeText(text); note('Copied.'); }
+async function copyText(text, done = 'Copied.') {
+  try { await navigator.clipboard.writeText(text); return done; }
   catch {
     // Plain-http Wi-Fi mode has no Clipboard API; the old textarea route still works on phones.
     const ta = Object.assign(document.createElement('textarea'), { value: text });
     document.body.append(ta); ta.select();
     const ok = document.execCommand('copy'); ta.remove();
-    note(ok ? 'Copied.' : 'Copy failed; select the list and copy it manually.');
+    return ok ? done : null;
   }
+}
+const listText = list => list.map((t, i) => `${i + 1}. ${t.artist} – ${t.title}`).join('\n');
+$('#copyBtn').onclick = async () => note(await copyText(listText(run.playlist)) ?? 'Copy failed; select the list and copy it manually.');
+
+// ---------- share a playlist as a link (web 2.7) ----------
+$('#shareBtn').onclick = async () => {
+  // "Me" is the default profile name: it means nothing to whoever opens the link.
+  const names = (run.names ?? []).filter(n => n && n !== 'Me'), by = names.length ? names.join(' & ') : null;
+  const d = new Date(run.startedAt), at = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const url = location.origin + location.pathname + await encodeShare({ title: names.length === 2 ? `${by}: our HookMe mix` : by ? `${by}'s HookMe mix` : 'A HookMe mix', by, mood: run.mood,
+    at, songs: run.playlist.map(t => ({ artist: t.artist, title: t.title, artistId: t.artistId })) });
+  const text = `${run.playlist.length} songs HookMe picked from ${run.votes} gut calls`;
+  if (touch && navigator.share) { try { await navigator.share({ title: 'HookMe playlist', text, url }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  const copied = await copyText(url, 'Link copied. Anyone who opens it sees the list (it lives in the link itself; nothing is uploaded).');
+  note(copied ? esc(copied) : `Copy this link: <input class="shareUrl" readonly value="${esc(url)}" onfocus="this.select()">`);
 };
+let shared = null;
+async function openShared() {
+  shared = await decodeShare(location.hash);
+  if (!shared) { show('setup'); $('#setupMsg').textContent = "That shared link is damaged or incomplete, so it couldn't be opened."; $('#setupMsg').hidden = false; return false; }
+  const when = shared.at ? new Date(shared.at + 'T12:00:00').toLocaleDateString() : '';
+  $('#sharedFrom').textContent = shared.by ? `${shared.by} shared a playlist` : 'A shared playlist';
+  $('#sharedTitle').textContent = shared.title;
+  $('#sharedMeta').textContent = `${shared.songs.length} songs${when ? `, picked ${when}` : ''} with HookMe: rate a few seconds of each song by gut, get a playlist.`;
+  const seeds = shareSeeds(shared.songs, 5);
+  $('#sharedHow').textContent = seeds.length ? `Find my own version starts your next run near ${seeds.slice(0, 3).map(a => a.name).join(', ')}${seeds.length > 3 ? ' and others' : ''}, then follows your own votes.` : '';
+  $('#sharedStart').hidden = !seeds.length;
+  const q = t => encodeURIComponent(`${t.artist} ${t.title}`);
+  $('#sharedTracks').innerHTML = shared.songs.map(t => `<li><div><b>${esc(t.title)}</b> — ${esc(t.artist)}</div>
+    <div class="links"><a href="https://www.youtube.com/results?search_query=${q(t)}%20official" target="_blank" rel="noopener">YouTube</a><a href="https://music.amazon.com/search/${q(t)}" target="_blank" rel="noopener">Amazon</a></div></li>`).join('');
+  show('shared');
+  return true;
+}
+$('#sharedCopy').onclick = async () => { const r = await copyText(listText(shared.songs)); $('#sharedHow').textContent = r ?? 'Copy failed; select the list and copy it manually.'; };
+$('#sharedStart').onclick = async () => {
+  const seeds = shareSeeds(shared.songs, 5);
+  settings.seedArtists = seeds;
+  clearTimeout(saveTimer);
+  try { Object.assign(profile(p1()), await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings })); } catch (e) { alertBox(e.message); return; }
+  renderSeeds(); show('setup');
+  $('#setupMsg').textContent = `Your next run starts near ${seeds.slice(0, 3).map(a => a.name).join(', ')}. Change them under Artists you like.`;
+  $('#setupMsg').hidden = false;
+};
+addEventListener('hashchange', () => { if (location.hash.startsWith(SHARE_PREFIX) && engine) openShared(); });
 
 // ---------- YouTube: Google sign-in in the page (1-hour token), export by the engine ----------
 let gisP = null, ytToken = null;
@@ -997,6 +1041,7 @@ window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.leng
   navigator.storage?.persist?.().catch(() => {});   // ask the browser not to clear the clip cache under pressure
   await refreshState();
   renderProfiles(); renderMoods(); renderSettings();
+  if (location.hash.startsWith(SHARE_PREFIX)) await openShared();
   genres = await api('/api/genres').catch(() => []);
   renderGenres();
   warmSoon(0);

@@ -12,6 +12,13 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.7: share a playlist as a link)
+- Results → **Share link**: `engine/share.js` packs `{ v:1, t, b, m, at, s:[[artist, title, artistId]] }` as deflate-raw + base64url in `#p=z…` (fallback `#p=j…` without CompressionStream). The list lives in the fragment, so nothing is uploaded and no server is needed. 30 demo songs → 567-character URL. On a phone it opens the share sheet (`navigator.share`); elsewhere it copies the link (or shows it in a box to copy).
+- Opening a link → **shared** screen: who/title/date, songs with YouTube/Amazon search links, Copy as text, and **Find my own version**: sets the listener's seed artists (`shareSeeds`: up to 5 most-heard artists; Apple `am:` ids resolve by name) and goes to setup with a note. This is the invite loop from the 250K discussion: every shared list is a door to the app.
+- The default profile name "Me" is never put in a link ("A HookMe mix"); the date is the local day (UTC showed tomorrow in the evening).
+- Leaving the shared screen clears the fragment; a damaged link opens setup with "That shared link is damaged or incomplete".
+- Tests: port "share link…" (round trip incl. unicode, < 1,500 chars for 30 songs, garbage rejected, seeds valid); `tests/ui/share.py` (make → share → fresh browser opens → Find my own version → 5 seed chips; bad link message).
+
 ## Status (2026-12-15, web 2.6: undo)
 - Play screen: **Undo last vote** (link, shown after the first judged sample; one listener on the device, kid runs included) and **Z / Backspace**. Up to 5 samples back.
 - Undo while the next sample plays: that sample goes back in the queue, the previous one plays again and is judged again (count and progress step back).
@@ -62,7 +69,7 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 3. ~~Kids mode~~ (done, 2.4).
 4. ~~Quick-start seeds~~ (done, 2.5).
 5. ~~Undo last vote~~ (done, 2.6).
-6. Share a playlist as a link (state in the URL hash, no server).
+6. ~~Share a playlist as a link~~ (done, 2.7).
 7. Two phones anywhere (relay; needs the user's Cloudflare account).
 
 ## Status (2026-12-15, web 2.2: "Clean lyrics only", on by default; blind off by default)

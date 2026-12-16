@@ -74,7 +74,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     }
     return { id: r.id, startedAt: r.startedAt, mood: r.mood, profileIds: r.profileIds, youTubePlaylistUrl: r.youTubePlaylistUrl, votes: r.votes.length,
       youTubeLeft: r.youTube ? r.playlist.length - r.youTube.added.length : null, feedback: r.feedback, names: names(r), match,
-      playlist: r.playlist.map(p => ({ key: p.track.key, title: p.track.title, artist: p.track.artist, album: p.track.album, score: p.score, why: p.why,
+      playlist: r.playlist.map(p => ({ key: p.track.key, title: p.track.title, artist: p.track.artist, artistId: p.track.artistId, album: p.track.album, score: p.score, why: p.why,
         amazon: amazonSearchUrl(p.track), youtube: youTubeSearchUrl(p.track) })) };
   };
 

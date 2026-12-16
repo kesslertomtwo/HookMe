@@ -952,3 +952,19 @@ test('undo: the last sample\'s votes are taken back exactly (beliefs, kills, hoo
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
   assert.equal(run.votes, 3);
 });
+
+// ---------- web 2.7: share a playlist as a link ----------
+test('share link: round trip, compact enough for a text message, garbage rejected, seeds from the most-heard artists', async () => {
+  const { encodeShare, decodeShare, shareSeeds, SHARE_PREFIX } = await import('../engine/share.js');
+  const songs = Array.from({ length: 30 }, (_, i) => ({ artist: `Artist ${i % 7} & Friends`, title: `Song number ${i} (Radio Edit) — “quoted”`, artistId: String(1000 + (i % 7)) }));
+  const frag = await encodeShare({ title: 'Tom’s Friday mix', by: 'Tom', mood: 'HighBright', at: '2026-12-15', songs });
+  assert.ok(frag.startsWith(SHARE_PREFIX + 'z'));
+  assert.ok(frag.length < 1500, `fragment length ${frag.length}`);
+  const back = await decodeShare(frag);
+  assert.deepEqual(back, { title: 'Tom’s Friday mix', by: 'Tom', mood: 'HighBright', at: '2026-12-15', songs });
+  for (const bad of ['', '#p=', '#p=zzzz', '#p=j' + btoa('{"v":2,"s":[]}'), '#p=j' + btoa('not json'), '#p=x123'])
+    assert.equal(await decodeShare(bad), null, `rejects ${bad}`);
+  const seeds = shareSeeds([...songs, { artist: 'Apple Act', title: 'x', artistId: 'am:55' }], 3);
+  assert.equal(seeds.length, 3); assert.deepEqual(seeds[0], { id: '1000', name: 'Artist 0 & Friends' }, 'most songs first');
+  assert.deepEqual(cleanSettings({ seedArtists: seeds }, ['en']).seedArtists, seeds, 'valid as seed artists');
+});

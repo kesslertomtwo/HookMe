@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '2.6-web';
+export const VERSION = '2.7-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
