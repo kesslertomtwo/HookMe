@@ -83,7 +83,8 @@ export class SessionService {
   /** Each listener's taste model, including this session's votes so far. */
   tasteModels(s) {
     const current = s.run.votes.map(v => ({ v, mood: s.mood }));
-    return s.profileIds.map(p => this.taste.build(p, s.mood, current));
+    s.gpCache ??= new Map();
+    return s.profileIds.map(p => this.taste.build(p, s.mood, current, s.gpCache));
   }
 
   match(s) {

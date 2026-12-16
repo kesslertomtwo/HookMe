@@ -184,6 +184,9 @@ export class Prefetcher {
     try { await this.passing; } finally { this.passing = null; }
   }
 
+  /** Most candidates one stocking pass scores with the taste model. */
+  static MaxScored = 600;
+
   /** How many genres the stock should offer that the listener could still like: one lane = 2 … all over the map = 8. */
   static genreGoal = s => Math.round(2 + 6 * s.range);
 
@@ -247,8 +250,20 @@ export class Prefetcher {
     // Stock what the taste map finds promising *or* uncertain (upper confidence bound): good samples and good probes.
     // When short of genres, songs from new genres go first.
     const taste = new TasteService(this.store), gps = ids.map(p => taste.build(p, Mood.Any)), perArtist = new Map();
-    const picks = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)))
-      .map(t => { const j = joint(gps.map(g => g.predict(taste.itemOf(t)))); return { t, v: j.mu + 0.8 * j.sd + 0.05 * this.rng() + (missing > 0 && fresh(t) ? 10 : 0) }; })
+    // Score at most MaxScored candidates (songs from new genres first, the rest a random sample), yielding to the page
+    // every 40, so a big catalog never freezes the screen (8,000 candidates took ~0.8 s here, ~4 s on a phone).
+    const eligible = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)));
+    const first = missing > 0 ? eligible.filter(fresh) : [], firstSet = new Set(first);
+    const rest = eligible.filter(t => !firstSet.has(t));
+    for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    const candidates = [...first, ...rest].slice(0, Math.max(Prefetcher.MaxScored, first.length));
+    const scored = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const t = candidates[i], j = joint(gps.map(g => g.predict(taste.itemOf(t))));
+      scored.push({ t, v: j.mu + 0.8 * j.sd + 0.05 * this.rng() + (firstSet.has(t) ? 10 : 0) });
+      if (i % 40 === 39) await new Promise(r => setTimeout(r, 0));
+    }
+    const picks = scored
       .sort((a, b) => b.v - a.v)
       .filter(x => { const k = artistKey(x.t), n = (perArtist.get(k) ?? 0) + 1; perArtist.set(k, n); return n <= 2; })
       .map(x => x.t);

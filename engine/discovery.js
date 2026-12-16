@@ -31,8 +31,17 @@ export class TasteService {
         noise: TasteGP.noise(x.v.vote, x.v.reactionMs, sampleMs, x.ago), mood: x.mood }));
   }
 
-  build(profileId, mood, current = []) {
-    return TasteGP.fitted(this.observations(profileId, current), priorFor(this.store.profile(profileId).settings), mood);
+  /** Votes between full kernel-mix selections within a session; in between, the chosen mix is refit once (6× cheaper). */
+  static RefitEvery = 8;
+
+  /** cache (optional, per session): Map profileId → { params, votes } remembers the chosen kernel mix. */
+  build(profileId, mood, current = [], cache = null) {
+    const obs = this.observations(profileId, current), prior = priorFor(this.store.profile(profileId).settings);
+    const hit = cache?.get(profileId);
+    if (hit && current.length - hit.votes < TasteService.RefitEvery) return new TasteGP(obs, prior, mood, hit.params);
+    const gp = TasteGP.fitted(obs, prior, mood);
+    cache?.set(profileId, { params: gp.p, votes: current.length });
+    return gp;
   }
 }
 

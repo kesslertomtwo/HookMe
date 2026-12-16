@@ -12,6 +12,12 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.7: main thread stays free on a phone)
+Benchmark (this machine; a phone is about 4–6× slower): fitting the taste model with 320 observations and 5 kernel mixes took 124 ms; scoring 8,000 stocking candidates took 773 ms, all on the page's thread.
+- Within a session, the full kernel-mix selection (5 fits) runs every 8 votes (`TasteService.RefitEvery`). In between, the chosen mix is refit once. `next()` with 312 votes of history: median 94 → 48 ms, p90 102 → 81 ms (`tests/bench_next.mjs`). Like rates are unchanged within noise (sim: 67/63 % vs 68/64 %).
+- A stocking pass scores at most `Prefetcher.MaxScored` = 600 candidates (new-genre songs first, the rest a random sample) and yields to the page every 40.
+- Reaction times come from the input event's own `timeStamp` (tap, key, swipe), not from when the handler ran. Before, a busy moment made gut calls look slower, and reaction time is a learning signal.
+
 ## Status (2026-12-15, web 1.6: installable, works offline)
 - `manifest.webmanifest` + icons (app/icons: two offset ink discs on blue; maskable variants) → "Add to home screen", opens standalone.
 - `sw.js` is **generated** by `node tools/build-sw.mjs` from `tools/sw.template.js`: it precaches the app shell (index.html, manifest, app/**, engine/**) as one version named by a content hash. Fetches of shell files are served from that cache; everything else (Deezer JSONP, Apple, previews, probe/) goes to the network untouched.

@@ -370,13 +370,14 @@ function renderVoteRows() {
       ${VOTES.map(([v, k1, k2, label]) => `<button data-v="${v}"><kbd>${i ? k2 : k1}</kbd>${label}</button>`).join('')}
     </div>`).join('');
   $('#voteRows').querySelectorAll('.votes').forEach(row =>
-    row.querySelectorAll('button').forEach(b => b.onclick = () => castVote(+row.dataset.p, b.dataset.v)));
+    row.querySelectorAll('button').forEach(b => b.onclick = e => castVote(+row.dataset.p, b.dataset.v, false, e.timeStamp)));
 }
 
 let pending = null;   // { sample, started, votes: Map(playerIndex -> vote), resolve }
-function castVote(player, vote, fromPartnerPhone = false) {
+// `at`: the input event's own timestamp, so a busy moment on the page doesn't make a gut call look slow.
+function castVote(player, vote, fromPartnerPhone = false, at = performance.now()) {
   if (!pending || pending.votes.has(player) || player >= session.players.length) return;
-  const ms = Math.round(performance.now() - pending.started);
+  const ms = Math.max(0, Math.round(at - pending.started));
   pending.votes.set(player, vote);
   if (fromPartnerPhone) {   // already recorded by their phone; just count it here
     if (pending.votes.size === session.players.length) pending.resolve();
@@ -445,7 +446,7 @@ document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   if (!$('#play').hidden && pending) {
     const k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
-    if (k && !(session.converge && k[0] > 0)) { e.preventDefault(); castVote(k[0], k[1]); }
+    if (k && !(session.converge && k[0] > 0)) { e.preventDefault(); castVote(k[0], k[1], false, e.timeStamp); }
     else if (e.key === ' ') { e.preventDefault(); replay(); }
     else if (e.key === 'Enter' || e.key === 'Escape') session.players.forEach((_, i) => castVote(i, 'Skip'));
   } else if (!$('#playoff').hidden && duel) {
@@ -464,24 +465,24 @@ function onSwipe(el, handler) {
     if (!start) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y, dist = Math.hypot(dx, dy), t = start.target, start_t = start.t;
     start = null;
-    if (dist < 12) { handler(performance.now() - start_t >= 450 ? 'hold' : 'tap', t); return; }
+    if (dist < 12) { handler(performance.now() - start_t >= 450 ? 'hold' : 'tap', t, e.timeStamp); return; }
     if (dist < 50) return;
-    handler(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'), t);
+    handler(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'), t, e.timeStamp);
   });
 }
 const SWIPE_VOTE = { up: 'Love', right: 'Keep', left: 'NotThis', down: 'KillGenre' };
 // On the circle: double-tap = hooked me, press and hold = replay.
 let lastTap = 0;
-onSwipe($('#play'), (dir, target) => {
+onSwipe($('#play'), (dir, target, at) => {
   if (!pending) return;
   if (dir === 'hold') { if (target.closest('#pulse')) replay(); return; }
   if (dir === 'tap') {
     if (!target.closest('#pulse')) return;
     const now = performance.now();
-    if (now - lastTap < 320) { lastTap = 0; castVote(0, 'Hooked'); } else lastTap = now;
+    if (now - lastTap < 320) { lastTap = 0; castVote(0, 'Hooked', false, at); } else lastTap = now;
     return;
   }
-  castVote(0, SWIPE_VOTE[dir]);
+  castVote(0, SWIPE_VOTE[dir], false, at);
 });
 onSwipe($('#playoff'), dir => { if (duel && dir === 'left') duel.pick('a'); if (duel && dir === 'right') duel.pick('b'); });
 if (touch) {
