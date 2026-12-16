@@ -484,7 +484,7 @@ onSwipe($('#play'), (dir, target) => {
 });
 onSwipe($('#playoff'), dir => { if (duel && dir === 'left') duel.pick('a'); if (duel && dir === 'right') duel.pick('b'); });
 if (touch) {
-  document.querySelector('.go .keys').textContent = 'Swipe ↑ love · → keep · ← not this one · ↓ not this genre · double-tap the circle: hooked me · hold it: replay';
+  document.querySelector('.go .keys').textContent = 'Swipe up to love, right to keep, left for not this one, down for not this genre. Double-tap the circle when a song hooks you; hold it to replay.';
   document.querySelector('#playoff .muted').textContent = "You'll hear A, then B. Swipe ← for A or → for B (or tap).";
 }
 

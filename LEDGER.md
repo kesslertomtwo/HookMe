@@ -11,6 +11,16 @@ Running record of decisions, facts and lessons, so a new conversation can pick t
 Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages settings are the user's).
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.5: visual redesign, "riso gig flyer")
+User: "make it look a lot nicer and more design-y, without sacrificing speed".
+- Direction: two fluorescent inks (pink #FF4FA3, sunflower #FFD23F) printed on deep blue stock (#1E2A5E), cool paper-white text (#EEF0FA), muted #A3ADD9. Big Shoulders Display (variable, OFL, self-hosted in app/fonts, 35 KB, preloaded, font-display swap) for the wordmark, headlines, mood names, counters and track numbers; system font for body text (nothing to load).
+- The one loud element is the sample disc: a solid ink disc, a second ink disc 11×7 px off register beneath it, and a halftone crescent (masked dot pattern). Votes swap the inks (love/hooked = pink over yellow, keep = paper, not this = dim). The beat animates transform only.
+- Setup on a phone = mood + Start. "Who's listening", "Steer it", "Time and length", "Region and language" and "Genres" are `<details>` folds. Start is a big yellow pill with a pink offset; the key hint is hidden on touch screens.
+- `[hidden]{display:none!important}`: component display rules had un-hidden the match banner.
+- The poster face has no arrow glyphs, so vote arrows use the system font.
+- Speed: tap → first sample 12–55 ms (4× CPU, demo), same as before. Tests 42/42, smoke clean.
+- UI tests: the genre chips now sit in a closed fold, so tests wait for `state="attached"` and open the fold before clicking.
+
 ## Status (2026-12-15, web 1.4: first samples preloaded on the setup screen)
 User: "a little slow prior to the first load: preload when the page opens".
 - `sessions.peek(profileIds, mood, count)` makes the same choice a new session would (same `#choose`, progress 0), without decay, runs++ or serving. It returns samples with their pick trace. Route: `POST /api/warmup`.

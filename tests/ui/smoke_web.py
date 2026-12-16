@@ -16,9 +16,11 @@ def serve():
     return s
 
 async def run_once(pg, base, shots):
-    await pg.goto(base + "/hookme/?demo"); await pg.wait_for_selector("#genres .chip", timeout=15000)
+    await pg.goto(base + "/hookme/?demo"); await pg.wait_for_selector("#genres .chip", state="attached", timeout=15000)
     if shots: await pg.screenshot(path=f"{OUT}/web-1-setup.png", full_page=True)
+    if not await pg.is_visible('#s-budgetMinutes'): await pg.click("summary:has-text('Time and length')")
     await pg.fill('#s-budgetMinutes', '1'); await pg.dispatch_event('#s-budgetMinutes', 'input')
+    if not await pg.is_visible('.chip[data-g="464"]'): await pg.click("summary:has-text('Genres')")
     await pg.click('.chip[data-g="464"]'); await pg.click('.chip[data-g="464"]')   # Metal -> never
     await pg.click('[data-m="HighBright"]')
     await pg.wait_for_timeout(500)

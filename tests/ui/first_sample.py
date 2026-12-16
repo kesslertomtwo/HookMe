@@ -16,7 +16,7 @@ async def main():
         cdp = await ctx.new_cdp_session(pg); await cdp.send("Emulation.setCPUThrottlingRate", {"rate": 4})
         out = []
         for run in range(3):
-            await pg.goto(f"http://127.0.0.1:{srv.server_address[1]}/?demo"); await pg.wait_for_selector("#genres .chip", timeout=30000)
+            await pg.goto(f"http://127.0.0.1:{srv.server_address[1]}/?demo"); await pg.wait_for_selector("#genres .chip", state="attached", timeout=30000)
             if run == 0: await pg.wait_for_function("() => /ready \\(\\d+/.test(document.querySelector('#cacheLine').textContent)", timeout=120000)
             await pg.wait_for_timeout(3000)
             t = await pg.evaluate("""() => new Promise(res => { const t0 = performance.now();

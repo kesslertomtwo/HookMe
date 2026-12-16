@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HookMe</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%23ff6b4a%22/%3E%3C/svg%3E">
-<meta name="theme-color" content="#101418">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%231E2A5E%22/%3E%3Ccircle cx=%2217%22 cy=%2216%22 r=%2210%22 fill=%22%23FF4FA3%22/%3E%3Ccircle cx=%2215%22 cy=%2216%22 r=%2210%22 fill=%22%23FFD23F%22 fill-opacity=%22.85%22/%3E%3C/svg%3E">
+<meta name="theme-color" content="#1E2A5E">
+<link rel="preload" href="app/fonts/big-shoulders-display.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="app/app.css">
 </head>
 <body>
 <header class="top">
-  <h1>Hook<span>Me</span></h1>
+  <h1 class="wordmark">HookMe</h1>
   <nav>
     <button class="link" data-go="setup">New run</button>
     <button class="link" data-go="history">History</button>
@@ -30,13 +31,12 @@
     <div class="go">
       <p id="plan" class="plan"></p>
       <button id="startBtn" class="big">Start listening</button>
-      <p class="muted keys">H hooked me · ↑ love · → keep · ← not this one · ↓ not this genre · space replay</p>
+      <p class="keys">H hooked me, ↑ love, → keep, ← not this one, ↓ not this genre, space to replay</p>
     </div>
   </div>
 
-  <div class="grid">
-    <div class="card">
-      <h3>Who's listening</h3>
+  <div class="folds">
+    <details class="fold"><summary>Who's listening</summary>
       <div class="row"><label for="p1">Listener</label><select id="p1"></select></div>
       <div class="row"><label>Listening</label>
         <div class="seg" id="modeSeg" role="group" aria-label="Listening mode">
@@ -47,22 +47,19 @@
       <div class="row" id="p2row" hidden><label for="p2">Second listener (W A S D)</label><select id="p2"></select></div>
       <p id="hookStats" class="muted"></p>
       <form id="addProfile" class="row inline"><input id="newName" placeholder="Add a person" maxlength="40"><button>Add</button></form>
-    </div>
+    </details>
 
-    <div class="card">
-      <h3>Steer it</h3>
+    <details class="fold"><summary>Steer it</summary>
       <div id="sliders"></div>
-    </div>
+    </details>
 
-    <div class="card">
-      <h3>Time and length</h3>
+    <details class="fold"><summary>Time and length</summary>
       <div id="timing"></div>
       <div class="row"><label><input type="checkbox" id="blind"> Blind mode (hide artist until you vote)</label></div>
       <div class="row"><label><input type="checkbox" id="compare"> Compare hook finders (half the samples use the old one)</label></div>
-    </div>
+    </details>
 
-    <div class="card wide">
-      <h3>Region and language</h3>
+    <details class="fold"><summary>Region and language</summary>
       <div class="split">
         <div class="row"><label for="country">Music region: whose charts to start from</label><select id="country"></select></div>
         <div>
@@ -71,12 +68,12 @@
             <p class="muted">Many one-word titles can't be told apart (English ones too), so unchecking this also hides some songs in your languages.</p></div>
         </div>
       </div>
-    </div>
+    </details>
 
-    <div class="card wide">
-      <h3>Genres <span class="muted">click: neutral → love → never</span></h3>
+    <details class="fold"><summary>Genres</summary>
+      <p class="muted">Tap once to love a genre, twice to never hear it.</p>
       <div id="genres" class="chips"></div>
-    </div>
+    </details>
   </div>
 </section>
 
