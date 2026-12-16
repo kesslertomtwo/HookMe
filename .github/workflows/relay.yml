@@ -50,6 +50,6 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: relay
           wranglerVersion: "4"
-      - name: Say where it is
+      - name: Test the live relay (rooms, WebSockets, a 250 KB frame, drop notice)
         if: steps.secrets.outputs.ok == 'true'
-        run: echo "::notice::Relay deployed as hookme-relay on your workers.dev subdomain (Cloudflare → Workers & Pages → hookme-relay shows the URL)."
+        run: sleep 5 && node test/worker.live.mjs https://hookme-relay.kessler-tom-two.workers.dev

@@ -1,5 +1,7 @@
 # HookMe relay
 
+Live at **https://hookme-relay.kessler-tom-two.workers.dev** (deployed 2026-12-15; `/health` answers `{ ok: true }`).
+
 Cloudflare Worker + Durable Object that lets 2–5 phones converge on music from anywhere. It only passes messages;
 the host's phone runs the algorithm. Protocol: top of `src/room.js`.
 
