@@ -44,6 +44,11 @@ async def main():
             await pg.wait_for_timeout(500)
         await pg.wait_for_selector("#result:not([hidden])", timeout=30000)
         await pg.wait_for_function("() => !!window.google", timeout=5000)      # preloaded on the results screen
+        # web 3.0: play without saving. Nothing matched yet, so "Play on YouTube" looks the songs up first (searches only).
+        play_hidden0 = await pg.is_hidden("#ytPlay")
+        await pg.click("#ytFind"); await pg.wait_for_selector("#ytPlay:not([hidden])", timeout=30000)
+        play_href = await pg.get_attribute("#ytPlay", "href"); play_text = await pg.inner_text("#ytPlay")
+        posts_after_find = [c for c in calls if c[0] == "POST"]
         await pg.click("#ytBtn"); await pg.wait_for_selector("#ytForm", timeout=5000)
         await pg.screenshot(path="/tmp/m-yt-form.png")
         await pg.fill("#ytTitle", "Test mix"); await pg.click("#ytForm button")
@@ -51,9 +56,25 @@ async def main():
         msg = await pg.inner_text("#exportMsg")
         await pg.screenshot(path="/tmp/m-yt-done.png")
         client = await pg.evaluate("window.__gisClient")
+        # web 3.0: auto-export. Turn it on, run again: the playlist goes to YouTube without a tap (still signed in).
+        await pg.click('[data-go="setup"]'); await pg.wait_for_timeout(500)
+        if not await pg.is_visible("#ytAuto"): await pg.click("summary:has-text('YouTube')")
+        await pg.check("#ytAuto"); await pg.wait_for_timeout(300)
+        creates0 = len([c for c in calls if c[0] == "POST" and c[1].endswith("/playlists")])
+        await pg.click("#startBtn"); await pg.wait_for_function("() => document.querySelector('#count').textContent === '1'", timeout=15000)
+        for k in ["ArrowUp", "ArrowRight", "ArrowUp"]: await pg.keyboard.press(k); await pg.wait_for_timeout(700)
+        await pg.click("#finishEarly")
+        for _ in range(20):
+            if not await pg.is_hidden("#playoff"): await pg.keyboard.press("ArrowLeft")
+            if not await pg.is_hidden("#result"): break
+            await pg.wait_for_timeout(500)
+        await pg.wait_for_function("() => /Added \\d+ songs/.test(document.querySelector('#exportMsg').textContent)", timeout=30000)
+        creates1 = len([c for c in calls if c[0] == "POST" and c[1].endswith("/playlists")])
+        print("play link before:", not play_hidden0, "| after find:", play_text, play_href[:60], "| POSTs during find:", len(posts_after_find), "| auto created:", creates1 - creates0)
         print("bad id:", bad[:60]); print("saved:", saved); print("gis client:", client); print("result:", msg.splitlines()[0])
         print("api calls:", len(calls), "| all with token:", all(a == "Bearer tok" for m, _, a in calls if m != "OPTIONS"), "| errors:", errs)
-        ok = "Added 0 " not in msg and "Added" in msg and client == "12345-abc.apps.googleusercontent.com" and not errs
+        ok = ("Added 0 " not in msg and "Added" in msg and client == "12345-abc.apps.googleusercontent.com" and not errs
+              and play_hidden0 and play_href.startswith("https://www.youtube.com/watch_videos?video_ids=") and not posts_after_find and creates1 - creates0 == 1)
         await b.close()
     sys.exit(0 if ok else 1)
 asyncio.run(main())

@@ -246,3 +246,19 @@ body.kid .go .keys{display:none}
 .preset .x{background:var(--stock-2);color:var(--mute);border-radius:0 999px 999px 0;padding:0 12px;min-height:38px;box-shadow:inset 0 0 0 2px var(--stock-3);font-size:18px}
 .preset .x:hover{color:var(--paper)}
 #presetNew{color:var(--sun);font-weight:600;font-size:14px}
+
+/* web 3.0: "More like this" */
+.likeBtn{display:block;margin:10px auto 0;border-radius:999px;padding:8px 18px;font-weight:700}
+.likeBtn kbd{margin-right:8px}
+@media (pointer:coarse){.likeBtn kbd{display:none}}
+.likeBtn.on{background:var(--pink);color:var(--pink-ink);border-color:var(--pink)}
+
+/* web 3.0: diagnostics summary on History */
+.diagSum{margin:6px 0 18px}
+.diagStats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:8px 0}
+.diagStats div{display:flex;flex-direction:column;gap:2px}
+.diagStats b{font-family:var(--poster);font-size:34px;line-height:1;color:var(--sun)}
+.diagStats span{font-size:13px;color:var(--mute)}
+
+/* web 3.0: match card preview */
+.cardImg{display:block;width:min(100%,360px);height:auto;margin:10px 0;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.35)}

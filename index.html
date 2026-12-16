@@ -95,11 +95,18 @@
       <div id="genres" class="chips"></div>
     </details>
 
+    <details class="fold" id="calFold"><summary>Fingerprint check</summary>
+      <p class="muted">Tests HookMe's sound analysis against real public playlists: songs people group together should sound alike. The result tunes how much the taste map trusts sound. About 10 minutes with this page open, and about 150 MB of previews (deleted again), so run it on Wi-Fi.</p>
+      <p id="calStatus" class="muted" aria-live="polite"></p>
+      <button id="calBtn" class="ghost">Run the check</button>
+    </details>
+
     <details class="fold" id="ytFold"><summary>YouTube</summary>
       <p class="muted">To save playlists to your YouTube account, HookMe needs a Google client ID. You create it once, free, in about 10 minutes:
         <a href="https://github.com/kesslertomtwo/HookMe/blob/main/YOUTUBE_SETUP.md" target="_blank" rel="noopener">step-by-step guide</a>.</p>
       <form id="ytClientForm" class="row inline"><input id="ytClientId" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false"><button>Save</button></form>
       <p id="ytClientMsg" class="muted" aria-live="polite"></p>
+      <div class="row"><label><input type="checkbox" id="ytAuto"> Put each new playlist on YouTube by itself <span class="muted">(Google's sign-in lasts an hour, so the first playlist after that still needs one tap)</span></label></div>
     </details>
 
     <details class="fold"><summary>Your data</summary>
@@ -122,6 +129,7 @@
     <p id="matchLine" class="match" hidden></p>
     <div class="bar"><div id="progress"></div></div>
     <div id="voteRows"></div>
+    <button id="likeBtn" class="ghost likeBtn" hidden><kbd>M</kbd>More like this</button>
     <p class="muted" id="playHint"></p>
     <div class="playLinks"><button id="undoBtn" class="link" hidden>Undo last vote</button>
     <button id="finishEarly" class="link">Finish now and build the playlist</button></div>
@@ -194,10 +202,13 @@
     </div>
     <div class="actions">
       <button id="ytBtn" class="ghost">YouTube playlist</button>
+      <a id="ytPlay" class="btn ghost" href="#" target="_blank" rel="noopener" hidden>Play on YouTube</a>
+      <button id="ytFind" class="ghost" hidden>Play on YouTube</button>
       <a id="amazonBtn" class="btn ghost" href="#">Amazon Music file (CSV)</a>
       <button id="copyBtn" class="ghost">Copy as text</button>
       <button id="shareBtn" class="ghost">Share link</button>
       <button id="moreBtn" class="ghost">10 more songs</button>
+      <button id="cardBtn" class="ghost" hidden>Match card</button>
     </div>
   </div>
   <p id="exportMsg" class="note" hidden></p>
@@ -246,6 +257,14 @@
 <section id="history" class="screen" hidden>
   <div class="resultHead"><h2>Past runs</h2>
     <div class="actions"><button class="ghost diagBtn">Export diagnostics</button></div></div>
+  <div id="diagSum" class="diagSum" hidden>
+    <h3>How it's going</h3>
+    <div class="diagStats"><div><b id="dLike">–</b><span>liked, last runs</span></div><div><b id="dModel">–</b><span>model accuracy</span></div><div><b id="dFirst">–</b><span>to first sample</span></div></div>
+    <p id="dVerdict" class="muted"></p>
+    <ol id="dModes" class="bars"></ol>
+    <p id="dProblems" class="muted" hidden></p>
+    <button id="diagCopy" class="link">Copy this summary</button>
+  </div>
   <p class="muted">The export is an event log of every sample, vote and error (with your settings). No sign-ins, keys or audio. Send it to whoever is improving HookMe.</p>
   <ol id="runs" class="runs"></ol>
 </section>

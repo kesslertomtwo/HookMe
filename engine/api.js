@@ -11,6 +11,8 @@ import { SessionService } from './sessions.js';
 import { DemoCatalog, withDemoAudio } from './demo.js';
 import { exportBackup, importFiles } from './backup.js';
 import { YouTubeExporter, Scope as YouTubeScope } from './youtube.js';
+import { summarize, summaryText, modelVerdict } from './diagnostics.js';
+import { CalibrationService } from './calibration.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
@@ -58,6 +60,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   const prefetcher = new Prefetcher(store, discovery, cache, signals);
   const sessions = new SessionService(store, prefetcher, cache, discovery, new PlaylistBuilder(catalog, store));
   const youtube = new YouTubeExporter(store, fetchFn);
+  const calibration = new CalibrationService(store, catalog, cache, prefetcher);
   prefetcher.activeProfiles = [store.profiles[0].id];
   store.log('app_start', { app: VERSION, demo, ua: globalThis.navigator?.userAgent, storage: backend.kind });
   if (autostart) prefetcher.start();
@@ -87,7 +90,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
           stats: Object.fromEntries(Object.entries(h.stats).map(([k, v]) => [k, { samples: v.samples, positives: v.positives, hooked: v.hooked, score: Math.round(HookTuning.score(v) * 1000) / 1000 }])) }]; })),
         cache: { clips: count, mb: Math.round(bytes / 104857.6) / 10, ready: prefetcher.readyTracks().length, target: prefetcher.target(), status: prefetcher.status, error: prefetcher.lastError ?? catalog.lastWarning },
         languages: KNOWN, signals: { playlists: signals.enabled, lastfm: false, artists: Object.keys(store.artistContext).length },
-        youtube: { hasClient: !!youtube.clientId, clientId: youtube.clientId, scope: YouTubeScope, quotaLeft: youtube.quotaLeft(), web: true },
+        youtube: { hasClient: !!youtube.clientId, clientId: youtube.clientId, scope: YouTubeScope, quotaLeft: youtube.quotaLeft(), web: true, auto: youtube.auto },
       };
     }],
     ['GET', /^\/api\/genres$/, () => discovery.genres()],
@@ -150,6 +153,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       return { clipUrl: 'clip:' + key, offset: store.clips.get(key)?.bestOffsetSec ?? null };
     }],
     ['POST', /^\/api\/runs\/([^/]+)\/more$/, async (b, [id]) => { const r = await sessions.more(id, clamp(Math.round(+(b?.count ?? 10)) || 10, 1, 50), await genreNames()); return { ...runView(r.run), added: r.added }; }],
+    ['POST', /^\/api\/session\/([^/]+)\/like$/, (b, [id]) => sessions.moreLike(id, String(b?.key ?? ''), Array.isArray(b?.requeue) ? b.requeue.filter(k => typeof k === 'string').slice(0, 10) : [])],
     ['POST', /^\/api\/session\/([^/]+)\/undo$/, (b, [id]) => sessions.undo(id, String(b?.key ?? ''))],
     ['POST', /^\/api\/session\/([^/]+)\/playoff$/, async (_, [id]) => {
       const nm = await genreNames();
@@ -199,6 +203,12 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       return null;
     }],
     ['PUT', /^\/api\/youtube\/client$/, b => { youtube.setClientId(b?.clientId); store.saveSoon(100); return { clientId: youtube.clientId }; }],
+    ['PUT', /^\/api\/youtube\/auto$/, b => { youtube.setAuto(b?.on); store.saveSoon(100); return { auto: youtube.auto }; }],
+    ['GET', /^\/api\/runs\/([^/]+)\/youtube\/queue$/, (_, [id]) => youtube.queue(findRun(id))],
+    ['POST', /^\/api\/runs\/([^/]+)\/youtube\/match$/, async (b, [id]) => {
+      if (typeof b?.token !== 'string' || !b.token) throw bad('Sign in to YouTube first', 401);
+      try { return await youtube.match(findRun(id), b.token); } finally { await store.saveAll(); }
+    }],
     ['GET', /^\/api\/runs\/([^/]+)\/youtube\/estimate$/, (_, [id], q) => youtube.estimate(findRun(id), q?.get?.('fresh') === '1')],
     ['POST', /^\/api\/runs\/([^/]+)\/youtube$/, async (b, [id]) => {
       if (typeof b?.token !== 'string' || !b.token) throw bad('Sign in to YouTube first', 401);
@@ -219,7 +229,9 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       prefetcher.kick();
       return r;
     }],
-    ['GET', /^\/api\/calibration$/, () => ({ running: false, status: 'web', done: 0, total: 0, result: null })],
+    ['GET', /^\/api\/diagnostics\/summary$/, () => { const d = summarize(store.logs); return { ...d, verdict: modelVerdict(d.model), text: summaryText(d, VERSION) }; }],
+    ['GET', /^\/api\/calibration$/, () => calibration.view()],
+    ['POST', /^\/api\/calibration\/start$/, () => calibration.start()],
   ];
 
   /** api(path, { method, body }) with the same shapes the C# server returned. Errors carry .status. */
@@ -236,5 +248,5 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   /** Clip bytes for "clip:KEY" URLs (playback and fingerprinting). */
   const clip = key => cache.get(key);
 
-  return { api, clip, store, prefetcher, sessions, catalog, cache };
+  return { api, clip, store, prefetcher, sessions, catalog, cache, calibration };
 }

@@ -44,10 +44,11 @@ A small **relay server** (Cloudflare Worker + Durable Object) lets 2–5 people 
 2. **Exports + diagnostics + import.**
    - Amazon CSV (download).
    - YouTube through Google Identity Services: the user creates a *Web application* OAuth client, origin `https://kesslertomtwo.github.io`, no secret.
-   - Diagnostics zip in the browser (same format, so `lab --diag` reads it).
+   - Diagnostics zip in the browser (same format, so `lab --diag` reads it). *(Web 3.0: in-app summary + raw .jsonl export; the lab reads the .jsonl.)*
    - Import votes/history from the PC app (export file).
 3. **Relay + groups.** Worker + Durable Object, GitHub Action deploy, room UI (create, join by code or link, member list, live votes, results for all). Group algorithm chosen in the lab simulator first.
-4. **Polish.** ~~Installable app (manifest + service worker), offline shell~~ (done, web 1.6), cache limits, Last.fm (optional key in settings).
+4. **Polish.** ~~Installable app (manifest + service worker), offline shell~~ (done, web 1.6), ~~fingerprint check in the browser, lock-screen controls~~ (web 3.0), cache limits, Last.fm (optional key in settings).
+   Relay also unlocks menu item 14: auto-sync between devices (backup format over the relay, or a small KV store).
 
 ## What the user needs to do
 - Stage 2: Google Cloud → OAuth client of type *Web application*, authorized JavaScript origin `https://kesslertomtwo.github.io` (Claude walks through it).

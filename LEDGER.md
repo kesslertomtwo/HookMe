@@ -12,6 +12,17 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 3.0: the rest of the 20-item menu that needs no server)
+Done in one batch: 9, 13, 15, 16, 18, 19, 20. Left: 11 and 14 (both need the Cloudflare relay; user action in PLAN.md).
+- **9 More like this** (play screen button, key M; solo only, not kid runs): counts as Love, then `POST /api/session/{id}/like { key, requeue }` → `SessionService.moreLike`. The page hands back the samples it had chosen but not played (`requeue`), so the change is heard from the very next sample. `s.anchor = { key, left: LikeSpan = 6 }`: in `#choose`, up to half of each batch is replaced by the ready songs closest to the anchor (GP kernel normalised by selfVar), one song per artist over the whole lean (first try gave the same artist 2.4 of 6 samples). Trace mode `Like`. In the background `Prefetcher.stockLike` → `Discovery.like` (artist top 4 + 4 related × 2, interleaved) stocks up to `LikeStock` = 8 clips outside the genre quota; they're protected for the session (`s.likeKeys`). Undo of the vote clears the anchor. Measured (demo, 10 runs): same-genre samples in the next 6: 0.0 → 3.0; same artist 1.0. Touch: hold on the circle was already "replay", so it's a button, not a long-press.
+- **20 Diagnostics summary**: `engine/diagnostics.js` (`summarize`, `summaryText`, `auc`, `modelVerdict`), `GET /api/diagnostics/summary`. History screen → "How it's going": like rate (last 8 runs vs earlier), model AUC with a plain verdict, time to first sample, like rate by how the sample was chosen, top problems, **Copy this summary** (text for pasting into a chat). An undone vote counts by its last word.
+- **15 Auto-export to YouTube**: device setting `store.youtube.auto` (`PUT /api/youtube/auto`; YouTube fold checkbox). After a run, if the page holds a Google token (< 1 h old) it exports at once with the default name; otherwise it says one tap signs in. With auto on, the YouTube button skips the name form. Pop-ups need a tap, so the first export after each hour still needs one.
+- **16 Play on YouTube without saving**: `YouTubeExporter.queue(run)` → `https://www.youtube.com/watch_videos?video_ids=…` (≤ 50, playlist order) from known matches: no quota, no sign-in. `POST /api/runs/{id}/youtube/match` looks up unmatched songs (searches only, nothing inserted). Results: **Play on YouTube (N)** link + **Find M more on YouTube**. watch_videos is undocumented (confirmed working in a Dec 2026 write-up); if YouTube drops it the link 404s and nothing else breaks.
+- **13 Match card**: `app/card.js` draws 1080×1350 PNG on a canvas (riso look; disc overlap grows with the match; names in each crescent, shrunk to fit, or above the discs when the match is very high). Results → **Match card** (duo runs): shows the picture + "Save the picture"; on a phone with file sharing it opens the share sheet. Songs listed = "You both…"/"It hooked both…" first.
+- **18 Lock screen / headset controls**: a looping ±1-LSB WAV `<audio>` makes the page a media session during solo runs (started inside the Start tap). ⏭ = Love, ⏮ = Not this one, ⏯ = Keep (kid runs: ⏭ Yes, ⏮ No). Now-playing shows the song (or "Sample n of N" in blind mode) and the key legend. Off at finish. **Needs a real-phone check**: does Android show the controls, and does Web Audio keep playing with the screen locked (Firefox and Chrome)?
+- **19 Fingerprint check in the browser**: `engine/calibration.js` ports Calibration.cs (Fisher weights, held-out AUC, trust .1–.8, seeded RNG). Setup → **Fingerprint check** fold. ~24 Deezer playlist searches × 15 different-artist songs; downloads 12 at a time; the page's analysis loop fingerprints them first (`prefetcher.analysisFirst`); each clip deleted once done (clips cached before are kept). Refused on mobile data (~150 MB). Result stored as `store.calibration`, applied at every start (`store.audioWeights`, `DefaultParams.audioVar`). **Not yet run on real music**: the numbers are the open question from v0.7.
+- Tests 66/66 node (4 new); UI: more_like.py, match_card.py, media_session.py added, youtube_flow.py extended (find + auto). All 13 UI tests and first_sample (24–52 ms) pass. Variety sim unchanged (s3 13 % / 65 %).
+
 ## Status (2026-12-15, web 2.9: decades, presets, Wi-Fi only)
 - **Decades**: Steer it → "More from these decades" chips (60s–2020s) → `settings.decades`. Prior +0.2 for songs in a picked decade; `Discovery.seed` also fetches "<decade> hits" playlists (2 per decade, 50 songs; a song with no year takes the decade's first year). Stocking treats them as steering songs (same `SeedMin` = 12 as named artists).
 - **Steering is capped** (`steerOf`, `SteerShare` = 0.5 in model.js): named-artist and decade songs are at most about half the samples (re-picked from the rest when over). Measured: 1980s share of the first 12 samples 0.27 → 1.00 before the cap (any lift wins when there are no votes, and the whole decade playlist was stocked first), 0.50 after. Stocking now gives steering songs a head start only up to `2 × seedNeed`. Named artists: 3.75 of 12 (avg of 12 runs) vs 0.6 without.
@@ -71,8 +82,8 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 - `tests/ui/profiles.py`: add Maya → reload keeps Maya selected → a run trains Maya only ("Me" still empty).
 
 ### The 20-item enhancement menu (offered 2026-12-15 ~20:07; recorded here 21:55 because it was missing)
-Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 6 decades (2.9), 7 ten more (2.8), 8 presets (2.9), 17 Wi-Fi only (2.9), 10 preview on results (2.8), 12 share link (2.7). 4 haptics already existed (`buzz`).
-Open: 9 "More like this" mid-run, long-press (M) · 11 two phones anywhere, relay (L, needs Cloudflare) · 13 match card image after a duo run (M) · 14 auto-sync between devices (L, Cloudflare) · 15 auto-export to YouTube after each run (S) · 16 play in YouTube Music without saving (S; needs video ids, so only for matched songs) · 18 lock-screen/headset controls via Media Session (M) · 19 fingerprint calibration in the browser (M) · 20 in-app diagnostics summary (S).
+Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 6 decades (2.9), 7 ten more (2.8), 8 presets (2.9), 17 Wi-Fi only (2.9), 10 preview on results (2.8), 12 share link (2.7), 9 more like this, 13 match card, 15 auto-export, 16 play on YouTube without saving, 18 lock-screen/headset controls, 19 fingerprint check, 20 diagnostics summary (all 3.0). 4 haptics already existed (`buzz`).
+Open: 11 two phones anywhere, relay (L) · 14 auto-sync between devices (L). Both need the user's Cloudflare account (PLAN.md "What the user needs to do", stage 3).
 
 ### User's order (2026-12-15 20:28), in this sequence
 **21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
@@ -513,6 +524,8 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 17. A test written for a bug has to fail on the old code first. The first version of the hated-genre test passed on the buggy code, because the leak only happens when tracks enter the pool *before* the setting changes (the background pass runs at page load).
 19. A vote's meaning has to survive users who use only some of the buttons. Infer genre dislike softly from misses (lower odds), and exclude only on an explicit choice. "Not this one = genre fine" assumed people would press "not this genre" for genres; this user never did, and the model concluded the opposite of the truth.
 21. Gate pushes on the test result: `node --test … | grep -q '^# fail 0' && git push`. A `grep -E` that prints the failure still exits 0, so a `&&` chain after it pushed a red build once.
+23. Measure what a steering feature *feels* like, not just whether it fires: "More like this" passed its first test while giving the same artist 2.4 of the next 6 samples. Cap per-artist over the whole lean, not per batch.
+24. A feature that only takes effect after the queue drains feels broken. The page decodes up to 4 samples ahead, so mid-run steering has to hand the unplayed ones back (`requeue`).
 22. Run a flaky test many times and measure before "fixing" the test. The flaky "It hooked you" assertion was hiding a product gap: a loved genre could miss the whole run.
 20. Variety rules at pick time can't fix a lopsided *pool*. Put the same variety constraint where the pool is stocked (quota), or the first discovery draw decides every run after it.
 18. Same song, two keys: Apple (`it:`) and Deezer (`dz:`) list the same recording separately. Identity for "same song" = artistKey + normalised title, not the catalog key.
@@ -538,7 +551,7 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 20:40 (web 2.3). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
+Updated 2026-12-15 22:55 (web 3.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
 | Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py incl. profiles.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
@@ -551,15 +564,16 @@ Updated 2026-12-15 20:40 (web 2.3). **The GitHub repo kesslertomtwo/hookme is th
 | Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
 
 ### Working rules for this repo
-- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
+- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). All UI tests: smoke_web offline update youtube_flow kid_mode profiles undo seeds share presets more_like match_card media_session (each exits non-zero on failure; smoke_web prints `errors: []`). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
 - After changing any shipped file: `node tools/build-sw.mjs` (sw.test fails otherwise). Bump `VERSION` in engine/model.js per release.
 - Measure before and after algorithm changes: `node tests/sim_variety.mjs 3 12 2` and `… 3 12 5`; for speed, `tests/ui/first_sample.py` and `tests/bench_next.mjs`.
 
 ### Next candidates (not started)
+0. **User checks on the phone (3.0):** lock-screen/earbud voting with the screen off; "Play on YouTube" link opens the YouTube app; run the Fingerprint check once on Wi-Fi and send the "Copy this summary" text plus the check's line.
 1. **User action:** create the YouTube Web client (YOUTUBE_SETUP.md), then a first real export to verify GIS + API on Android Firefox.
 2. Stage 3 relay + groups: needs the user's Cloudflare account and token. Group algorithm (soft-min vs veto + champions) should be simulated first; the lab simulator is C# and dotnet isn't available in Claude's sandbox, so consider porting Sim.cs to JS.
-3. Diagnostics report in the browser (the lab report reads the .jsonl today).
-4. Fingerprint calibration port (heavy download; PC/Wi-Fi only).
+3. ~~Diagnostics report in the browser~~ (summary done in 3.0; the full lab report still reads the .jsonl).
+4. ~~Fingerprint calibration port~~ (done in 3.0).
 5. Mirror the web fixes into lab/ when dotnet is available.
 
 ### Web port progress (stage 1)

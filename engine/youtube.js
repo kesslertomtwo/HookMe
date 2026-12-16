@@ -112,16 +112,8 @@ export class YouTubeExporter {
     let added = 0;
     for (const [n, { track: t }] of todo.entries()) {
       onProgress(n, todo.length);
-      let videoId = this.store.ytMatches[t.key];
-      if (videoId == null) {
-        if (this.quotaLeft().searches < 1) break;
-        let res;
-        try { res = await this.call('GET', `search?part=snippet&type=video&videoCategoryId=10&maxResults=6&q=${encodeURIComponent(`${t.artist} ${t.title}`)}`, token); }
-        catch (e) { if (e.quota) { this.spend(0, this.quotaLeft().searches); break; } throw e; }   // Google says the searches are gone: believe it
-        spend(0, 1);
-        videoId = pickOfficial(res, t.artist, t.title) ?? '';
-        this.store.ytMatches[t.key] = videoId;
-      }
+      const videoId = await this.#lookup(t, token, used);
+      if (videoId == null) break;   // today's searches are gone
       if (videoId !== '') {
         if (this.quotaLeft().units < InsertCost) break;
         try { await this.call('POST', 'playlistItems?part=snippet', token, { snippet: { playlistId: run.youTube.playlistId, resourceId: { kind: 'youtube#video', videoId } } }); }
@@ -137,6 +129,43 @@ export class YouTubeExporter {
     }
     return this.#result(run, added, notFound, used);
   }
+
+  /** The official upload for a song: cached match, else one search (null when today's searches are gone). */
+  async #lookup(t, token, used) {
+    if (this.store.ytMatches[t.key] != null) return this.store.ytMatches[t.key];
+    if (this.quotaLeft().searches < 1) return null;
+    let res;
+    try { res = await this.call('GET', `search?part=snippet&type=video&videoCategoryId=10&maxResults=6&q=${encodeURIComponent(`${t.artist} ${t.title}`)}`, token); }
+    catch (e) { if (e.quota) { this.spend(0, this.quotaLeft().searches); return null; } throw e; }   // Google says the searches are gone: believe it
+    this.spend(0, 1); used.searches++;
+    return this.store.ytMatches[t.key] = pickOfficial(res, t.artist, t.title) ?? '';
+  }
+
+  /**
+   * "Play on YouTube" without saving anything (web 3.0): the songs already matched to an official upload, in playlist
+   * order, as YouTube's untitled-queue link (watch_videos, up to 50 videos). Costs no quota and needs no sign-in.
+   */
+  static QueueMax = 50;
+  queue(run) {
+    const ids = [], missing = [];
+    for (const { track: t } of run.playlist) {
+      const v = this.store.ytMatches[t.key];
+      if (v) ids.push(v); else if (v == null) missing.push(t.key);
+    }
+    const take = ids.slice(0, YouTubeExporter.QueueMax);
+    return { songs: take.length, unmatched: missing.length, noOfficial: run.playlist.length - ids.length - missing.length,
+      url: take.length ? `https://www.youtube.com/watch_videos?video_ids=${take.join(',')}` : null };
+  }
+
+  /** Looks up the songs not matched yet (searches only: nothing is inserted), so the queue link can play them. */
+  async match(run, token) {
+    const used = { units: 0, searches: 0 };
+    for (const { track: t } of run.playlist) if (this.store.ytMatches[t.key] == null && await this.#lookup(t, token, used) == null) break;
+    return { ...this.queue(run), looked: used.searches, left: this.quotaLeft() };
+  }
+
+  get auto() { return !!this.store.youtube?.auto; }
+  setAuto(on) { this.store.youtube = { ...(this.store.youtube ?? {}), auto: !!on }; }
 
   #result(run, added, notFound, used) {
     const remaining = run.playlist.length - (run.youTube?.added.length ?? 0);

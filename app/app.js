@@ -3,6 +3,7 @@ import { createEngine } from '../engine/api.js';
 import { idbBackend } from '../engine/store.js';
 import { browserHttp } from '../engine/catalog.js';
 import { encodeShare, decodeShare, shareSeeds, SHARE_PREFIX } from '../engine/share.js';
+import { matchCardBlob } from './card.js';
 
 // The web app runs the whole engine in this page: api() calls go to engine/api.js instead of a server.
 // ?demo uses the offline demo catalog (generated tones) in its own storage, for trying things out and for tests.
@@ -79,6 +80,7 @@ async function refreshState() {
   $('#cacheLine').textContent = `${state.demo ? 'DEMO catalog · ' : ''}${c.ready} clips ready (aim ${c.target}) · ${c.status}${c.error ? ' · last error: ' + c.error : ''}`;
   if ($('#p1')?.value) hookLine();
   if ($('#ytClientId') && document.activeElement !== $('#ytClientId')) $('#ytClientId').value = state.youtube?.clientId ?? '';
+  if ($('#ytAuto')) { $('#ytAuto').checked = !!state.youtube?.auto; $('#ytAuto').disabled = !state.youtube?.hasClient; }
 }
 
 // The listener is remembered on this device (a family shares a phone: each person's votes train their own taste).
@@ -389,7 +391,10 @@ async function renderCalibration() {
       `(50% = no signal; genre labels alone: ${pct(r.aucGenre)}). Most telling: ${r.telling.join(', ')}. Sound trust set to ${pct(r.audioTrust)}.`
     : (c.status !== 'idle' ? c.status : 'Not run yet.');
 }
-if ($('#calBtn')) $('#calBtn').onclick = async () => { await api('/api/calibration/start', { method: 'POST' }); renderCalibration(); };
+if ($('#calBtn')) $('#calBtn').onclick = async () => {
+  try { await api('/api/calibration/start', { method: 'POST' }); } catch (e) { $('#calStatus').textContent = e.message; return; }
+  renderCalibration();
+};
 setInterval(() => { if (!$('#setup').hidden) renderCalibration(); }, 4000);
 
 // ---------- sound fingerprints (taste map) ----------
@@ -446,17 +451,18 @@ async function topUp() {
     try {
       const items = await api(`/api/session/${session.id}/next?count=2`);
       if (!items.length) { console.warn('server returned no samples', done, queue.length, loading); session.planned = done + queue.length + loading - 1; break; }
-      for (const it of items) queue.push(loadSample(it).catch(e => {
+      for (const it of items) queue.push(Object.assign(loadSample(it).catch(e => {
         clog('error', `clip failed: ${e?.message ?? e}`, null, it.key);
         api(`/api/session/${session.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {});
         return null;
-      }));
+      }), { key: it.key }));
     } finally { loading--; }
   }
 }
 
 $('#startBtn').onclick = async () => {
   audio().resume();
+  mediaPrime();   // inside the tap: the browser only lets a page start media from a gesture
   $('#setupMsg').hidden = true;
   $('#startBtn').disabled = true; $('#startBtn').textContent = 'Warming up…';
   try {
@@ -469,12 +475,14 @@ $('#startBtn').onclick = async () => {
       warm: w?.items.map(i => ({ key: i.key, trace: i.trace })) } });
     session = { ...s, players: players(), converge, kid: settings.kid && players().length === 1 && !converge };
     queue = []; done = 0; finishing = false; judged = []; undoAsked = false; $('#undoBtn').hidden = true;
+    $('#likeBtn').hidden = session.kid || session.players.length > 1; $('#likeBtn').classList.remove('on');
     // Preloaded samples the engine accepted go first (a clip that failed to decode frees its slot, as usual).
     for (const [i, it] of (w?.items ?? []).entries()) {
       if (!s.warm?.includes(it.key)) continue;
-      queue.push(w.samples[i].then(x => x ?? (api(`/api/session/${s.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {}), null)));
+      queue.push(Object.assign(w.samples[i].then(x => x ?? (api(`/api/session/${s.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {}), null)), { key: it.key }));
     }
     renderVoteRows();
+    mediaOn();
     $('#matchLine').hidden = true;
     show('play');
     $('#playHint').textContent = 'First run fetches music before it can start; later runs begin instantly from the cache.';
@@ -546,6 +554,7 @@ async function loop() {
   if (done === 0 && !finishing) {
     // Nothing qualified: say so instead of producing an empty playlist.
     finishing = true;
+    mediaOff();
     show('setup');
     $('#setupMsg').textContent = 'No music matched your settings. Loosen the language or genre filters (or allow unknown languages) and try again.';
     $('#setupMsg').hidden = false;
@@ -560,6 +569,8 @@ async function judge(sample) {
   $('#count').textContent = `${done}`;
   $('#reveal').innerHTML = settings.blind ? '' : revealHtml(sample);
   document.querySelectorAll('.votes button').forEach(b => b.classList.remove('chosen'));
+  $('#likeBtn').classList.remove('on');
+  mediaMeta(sample);
   const decided = new Promise(res => pending = { sample, started: performance.now(), votes: new Map(), resolve: res, replays: 0 });
   play(sample);
   if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
@@ -595,11 +606,75 @@ async function takeBack(current) {
 }
 $('#undoBtn').onclick = askUndo;
 function replay() { if (!pending) return; pending.replays++; pending.started = performance.now(); play(pending.sample); }
+
+// ---------- lock screen and headset controls (web 3.0) ----------
+// Samples play through Web Audio, which the phone's media controls can't see. A looping, nearly silent <audio> element
+// makes the page a media player while a session runs, so the lock screen, earbuds and media keys can vote:
+// ⏭ next = Love, ⏮ previous = Not this one, ⏯ play/pause = Keep (kid runs: next = Yes, previous = No).
+const MS = 'mediaSession' in navigator ? navigator.mediaSession : null;
+let msEl = null, msOn = false;
+function quietWav(seconds = 10, rate = 8000) {
+  const n = seconds * rate, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, (i * 7919) % 3 - 1, true);   // ±1 LSB: inaudible, but not digital silence
+  return buf;
+}
+function mediaPrime() {
+  if (!MS) return;
+  msEl ??= Object.assign(new Audio(URL.createObjectURL(new Blob([quietWav()], { type: 'audio/wav' }))), { loop: true, preload: 'auto' });
+  msEl.play().catch(() => {});
+}
+function mediaOn() {
+  if (!MS || !session || session.converge || session.players.length > 1) { mediaOff(); return; }
+  msOn = true;
+  const vote = v => () => { if (pending && msOn) castVote(0, v); MS.playbackState = 'playing'; };
+  const handlers = session.kid ? { nexttrack: vote('Love'), previoustrack: vote('NotThis'), play: () => {}, pause: () => {} }
+    : { nexttrack: vote('Love'), previoustrack: vote('NotThis'), play: vote('Keep'), pause: vote('Keep') };
+  for (const [a, h] of Object.entries(handlers)) { try { MS.setActionHandler(a, h); } catch { /* not supported here */ } }
+  MS.playbackState = 'playing';
+}
+function mediaMeta(sample) {
+  if (!MS || !msOn) return;
+  const hidden = settings.blind;
+  try {
+    MS.metadata = new MediaMetadata({ title: hidden ? `Sample ${done} of ${session.planned}` : sample.title, artist: hidden ? 'HookMe' : sample.artist,
+      album: session.kid ? '⏭ Yes  ·  ⏮ No' : '⏭ Love  ·  ⏮ Not this one  ·  ⏯ Keep',
+      artwork: [{ src: 'app/icons/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'app/icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  } catch { /* MediaMetadata missing */ }
+}
+function mediaOff() {
+  if (!MS) return;
+  msOn = false;
+  for (const a of ['nexttrack', 'previoustrack', 'play', 'pause']) { try { MS.setActionHandler(a, null); } catch {} }
+  try { MS.metadata = null; MS.playbackState = 'none'; } catch {}
+  msEl?.pause();
+}
+
+// ---------- "More like this" (web 3.0): counts as Love, and the next few samples lean towards this one ----------
+// Samples already chosen and decoded go back to the engine, so the change is heard from the very next sample.
+async function moreLike(at = performance.now()) {
+  if (!pending || !session || session.kid || session.players.length > 1 || pending.liked) return;
+  const s = pending.sample;
+  pending.liked = true;
+  $('#likeBtn').classList.add('on');
+  const requeue = queue.map(p => p.key).filter(Boolean);
+  queue = [];
+  if (!pending.votes.has(0)) castVote(0, 'Love', false, at);
+  try {
+    await api(`/api/session/${session.id}/like`, { method: 'POST', body: { key: s.key, requeue } });
+    $('#playHint').textContent = 'More like this one coming up.';
+  } catch (e) { clog('error', `more like this: ${e.message}`); }
+  topUp();
+}
+$('#likeBtn').onclick = e => moreLike(e.timeStamp);
 const revealHtml = s => `<b>${esc(s.title)}</b>${esc(s.artist)}${s.genres.length ? ' · ' + esc(s.genres.join(', ')) : ''}`;
 
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   if (!$('#play').hidden && ['Backspace', 'z', 'Z'].includes(e.key)) { e.preventDefault(); askUndo(); return; }
+  if (!$('#play').hidden && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); moreLike(e.timeStamp); return; }
   if (!$('#play').hidden && pending) {
     let k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
     if (session.kid) k = k && k[0] === 0 ? [0, k[1] === 'Love' || k[1] === 'Keep' ? 'Love' : k[1] === 'Hooked' ? null : 'NotThis'] : null;
@@ -644,7 +719,7 @@ onSwipe($('#play'), (dir, target, at) => {
 });
 onSwipe($('#playoff'), dir => { if (duel && dir === 'left') duel.pick('a'); if (duel && dir === 'right') duel.pick('b'); });
 if (touch) {
-  document.querySelector('.go .keys').textContent = 'Swipe up to love, right to keep, left for not this one, down for not this genre. Double-tap the circle when a song hooks you; hold it to replay.';
+  document.querySelector('.go .keys').textContent = 'Swipe up to love, right to keep, left for not this one, down for not this genre. Double-tap the circle when a song hooks you; hold it to replay. "More like this" steers the next few samples towards the one playing.';
   document.querySelector('#playoff .muted').textContent = "You'll hear A, then B. Swipe ← for A or → for B (or tap).";
 }
 
@@ -770,6 +845,7 @@ let duel = null;
 async function finish() {
   finishing = true;
   stop();
+  mediaOff();
   clearInterval(hostPoll);
   const pairs = await api(`/api/session/${session.id}/playoff`, { method: 'POST' }).catch(() => []);
   if (pairs.length) await runPlayoff(pairs);
@@ -786,6 +862,7 @@ async function finish() {
     clearTimeout(building);
     renderResult(run);
     show('result');
+    if (state?.youtube?.auto && state.youtube.hasClient) ytAuto();
   } catch (e) { clearTimeout(building); alertBox(e.message); show('setup'); }
   refreshState();
 }
@@ -836,7 +913,26 @@ function renderResult(r) {
   if (r.youTubePlaylistUrl) note(`YouTube playlist: <a href="${esc(r.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>` +
     (r.youTubeLeft > 0 ? `. ${r.youTubeLeft} songs still to add.` : ''));
   ytButtonLabel();
+  ytQueue();
+  $('#cardBtn').hidden = !(r.match && r.names?.length === 2);
 }
+
+// ---------- match card (web 3.0): a picture of a duo run's match, to share ----------
+const BOTH = /^(You both|It hooked both)/;
+async function matchCard() {
+  const m = run.match;
+  const songs = [...run.playlist.filter(t => BOTH.test(t.why)), ...run.playlist.filter(t => !BOTH.test(t.why))].slice(0, 3);
+  const blob = await matchCardBlob({ names: run.names, compatibility: m.compatibility, bothLiked: m.bothLiked, previous: m.previous,
+    songs, date: new Date(run.startedAt), url: 'kesslertomtwo.github.io/HookMe' });
+  const name = `HookMe match ${run.names.join(' and ')}.png`.replace(/[^\p{L}\p{N} ._-]/gu, '');
+  const file = new File([blob], name, { type: 'image/png' });
+  const url = URL.createObjectURL(blob);
+  note(`<img class="cardImg" src="${url}" alt="Match card: ${esc(run.names.join(' and '))}, ${m.compatibility}%"><a id="cardSave" href="${url}" download="${esc(name)}">Save the picture</a>`);
+  if (touch && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Our HookMe match', text: `${m.compatibility}% match on HookMe` }); } catch { /* closed: the picture stays on screen */ }
+  }
+}
+$('#cardBtn').onclick = () => matchCard().catch(e => note(esc(e.message)));
 function renderFeedback(r) {
   const picked = new Set(r.feedback?.tags ?? []);
   $('#fbTags').innerHTML = FEEDBACK.map(t => `<button class="chip" aria-pressed="${picked.has(t)}">${esc(t)}</button>`).join('');
@@ -999,9 +1095,42 @@ async function ytRun(body) {
       (res.remaining ? `<br>${res.remaining} still to add: YouTube's 100 song lookups for today are used up. Tap <b>Finish YouTube playlist</b> after ${ytReset()} to add them to the same playlist.` : '') +
       (res.notFound.length ? `<br>No official upload found for: ${esc(res.notFound.join('; '))}` : ''));
   } catch (err) { if (/expired/.test(err.message)) ytToken = null; if (/no longer on YouTube/.test(err.message)) { run.youTubeLeft = null; run.youTubePlaylistUrl = null; } note(esc(err.message)); }
-  finally { $('#ytBtn').disabled = false; ytButtonLabel(); }
+  finally { $('#ytBtn').disabled = false; ytButtonLabel(); ytQueue(); }
+}
+
+// ---------- web 3.0: play on YouTube without saving, and auto-export ----------
+// The queue link (watch_videos) plays the songs already matched to an official upload; it costs no quota and needs no
+// sign-in. "Find" looks up the rest (searches only, 100 a day) and needs the YouTube setup.
+async function ytQueue() {
+  if (!run) return;
+  const q = await api(`/api/runs/${run.id}/youtube/queue`).catch(() => null);
+  const canFind = !!state?.youtube?.hasClient && q?.unmatched > 0;
+  $('#ytPlay').hidden = !q?.url;
+  if (q?.url) { $('#ytPlay').href = q.url; $('#ytPlay').textContent = `Play on YouTube (${q.songs})`; }
+  $('#ytFind').hidden = !canFind;
+  $('#ytFind').textContent = q?.url ? `Find ${q.unmatched} more on YouTube` : 'Play on YouTube';
+}
+async function ytFindRun() {
+  $('#ytFind').disabled = true;
+  note('Looking the songs up on YouTube… nothing is saved to your account.');
+  try {
+    const r = await api(`/api/runs/${run.id}/youtube/match`, { method: 'POST', body: { token: ytToken.token } });
+    note(`${r.songs} song${r.songs === 1 ? '' : 's'} ready to play. Tap <b>Play on YouTube</b>.` + (r.unmatched ? ` ${r.unmatched} more wait for tomorrow's lookups (after ${ytReset()}).` : '')
+      + (r.noOfficial ? ` ${r.noOfficial} have no official upload.` : ''));
+  } catch (err) { if (/expired/.test(err.message)) ytToken = null; note(esc(err.message)); }
+  finally { $('#ytFind').disabled = false; ytQueue(); }
+}
+$('#ytFind').onclick = () => {
+  if (ytToken && ytToken.until > Date.now()) ytFindRun(); else ytSignIn(ytFindRun);
+};
+// Auto-export: right after a run, while this page holds a Google sign-in (pop-ups need a tap, so not before the first).
+function ytAuto() {
+  if (run.youTubePlaylistUrl) return;
+  if (ytToken && ytToken.until > Date.now()) ytRun({});
+  else note('Tap <b>YouTube playlist</b> to sign in. For the next hour, each new playlist then goes to YouTube by itself.');
 }
 async function ytExportForm() {
+  if (state?.youtube?.auto && !run.youTubePlaylistUrl) return ytRun({});   // auto-export on: default name, no form
   const fresh = !!run.youTubePlaylistUrl && !(run.youTubeLeft > 0);
   if (!fresh && run.youTubeLeft > 0) {   // finishing a playlist an earlier export started: no new name needed
     const est = await api(`/api/runs/${run.id}/youtube/estimate`);
@@ -1021,6 +1150,10 @@ $('#ytBtn').onclick = () => {
   if (!state.youtube?.hasClient) { note('Set up YouTube once: <b>New run → YouTube</b> has a 10-minute guide. After that this button makes the playlist.'); return; }
   if (ytToken && ytToken.until > Date.now()) ytExportForm().catch(e => note(esc(e.message)));
   else ytSignIn(() => ytExportForm().catch(e => note(esc(e.message))));
+};
+$('#ytAuto').onchange = async () => {
+  try { await api('/api/youtube/auto', { method: 'PUT', body: { on: $('#ytAuto').checked } }); await refreshState(); }
+  catch (err) { $('#ytClientMsg').textContent = err.message; }
 };
 $('#ytClientForm').onsubmit = async e => {
   e.preventDefault();
@@ -1055,12 +1188,31 @@ async function loadTaste() {
 
 // ---------- history ----------
 async function loadHistory() {
+  renderDiagSummary();
   const runs = await api('/api/runs');
   $('#runs').innerHTML = runs.map(r => `<li><button data-r="${esc(r.id)}">${new Date(r.startedAt).toLocaleString()}</button>
     <span class="muted"> · ${r.votes} votes · ${r.tracks} songs${r.youTubePlaylistUrl ? ' · on YouTube' : ''}</span></li>`).join('')
     || '<li class="muted">No runs yet.</li>';
   $('#runs').querySelectorAll('button').forEach(b => b.onclick = async () => { renderResult(await api(`/api/runs/${b.dataset.r}`)); show('result'); });
 }
+
+// ---------- diagnostics summary (web 3.0): the lab report's essentials, in the page ----------
+let diagText = '';
+async function renderDiagSummary() {
+  const d = await api('/api/diagnostics/summary').catch(() => null);
+  if (!d || !d.sessions) { $('#diagSum').hidden = true; return; }
+  const P = x => (x == null ? '–' : `${Math.round(x * 100)}%`);
+  $('#dLike').textContent = P(d.likeRate);
+  $('#dModel').textContent = d.model.n >= 10 ? P(d.model.auc) : '–';
+  $('#dFirst').textContent = d.firstSampleMs == null ? '–' : `${(d.firstSampleMs / 1000).toFixed(1)}s`;
+  $('#dVerdict').textContent = `${d.verdict}${d.likeRateEarlier != null ? ` Earlier runs: ${P(d.likeRateEarlier)} liked.` : ''} (Model accuracy: 50% = guessing.)`;
+  $('#dModes').innerHTML = d.byMode.filter(m => m.n >= 3).map(m => `<li><span class="name">${esc(m.mode)}</span><span class="bar"><i style="width:${Math.round(100 * m.rate)}%"></i></span><span class="muted">${m.pos}/${m.n}</span></li>`).join('');
+  $('#dProblems').hidden = !d.problems.length;
+  $('#dProblems').textContent = d.problems.length ? `Problems seen: ${d.problems.slice(0, 3).map(p => `${p.msg} (×${p.n})`).join('; ')}` : '';
+  diagText = d.text;
+  $('#diagSum').hidden = false;
+}
+$('#diagCopy').onclick = async () => { $('#diagCopy').textContent = await copyText(diagText, 'Copied. Paste it into a message.') ?? 'Copy failed'; setTimeout(() => $('#diagCopy').textContent = 'Copy this summary', 2500); };
 
 // ---------- your data: backup and import ----------
 $('#backupBtn').onclick = async () => {

@@ -169,6 +169,9 @@ export class Prefetcher {
   /** Cached clips without a current sound fingerprint: the ones about to be sampled first. */
   analysisTodo(n) {
     const needs = t => t.audio == null || t.audioVersion !== AUDIO_VERSION;
+    // The fingerprint check's clips go first: they are downloaded only to be fingerprinted, then deleted.
+    const first = (this.analysisFirst?.() ?? []).map(k => this.store.tracks.get(k)).filter(t => t && needs(t) && this.store.clips.has(t.key));
+    if (first.length) return first.slice(0, n);
     const ready = this.readyTracks().filter(needs);
     if (ready.length >= n) return ready.slice(0, n);
     const r = new Set(ready.map(t => t.key)), others = [];
@@ -233,6 +236,24 @@ export class Prefetcher {
     if (!s.seedArtists?.length && !s.decades?.length) return 0;
     const isSeed = Prefetcher.seedOf(s);
     return Math.max(0, Prefetcher.SeedMin - ready.filter(isSeed).length);
+  }
+
+  /**
+   * "More like this" (web 3.0): stock a few of the song's artist and neighbours at once, outside the genre quota (the
+   * listener asked for exactly this). Returns the keys stocked; the session protects them from eviction.
+   */
+  static LikeStock = 8;
+  async stockLike(t) {
+    const { models, s } = this.context(), keys = [];
+    const found = (await this.discovery.like(t, s, models)).filter(x => wanted(x, models, s, { pendingOk: true }));
+    for (const x of found) {
+      if (keys.length >= Prefetcher.LikeStock) break;
+      if (this.store.clips.has(x.key)) { if (cleanOk(x, s)) keys.push(x.key); continue; }
+      if (cleanPending(x, s)) { try { await this.cache.checkExplicit(x, s.country); } catch { /* unrated */ } if (!cleanOk(x, s)) continue; }
+      try { if (await this.cache.ensure(x, s.country)) keys.push(x.key); } catch { /* next */ }
+    }
+    this.store.saveSoon(500);
+    return keys;
   }
 
   /** Mid-session: if turned-down genres leave too little to rotate through, or a loved genre has run dry, restock in the background. */

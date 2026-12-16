@@ -223,6 +223,30 @@ export class Discovery {
     return this.merge(found, models);
   }
 
+  /**
+   * "More like this" (web 3.0): the song's artist and their closest neighbours, as stored tracks (new ones merged in),
+   * interleaved so the first few aren't all one artist.
+   */
+  async like(t, s, models = []) {
+    const lists = [];
+    const tag = x => ({ ...x, genres: x.genres.length ? x.genres : [...t.genres] });
+    try { lists.push((await this.cat.artistTop(t.artistId, t.artist, 4, t.genres, t.artist)).map(tag)); } catch { /* keep going */ }
+    try {
+      for (const rel of byPopularityFit(await this.cat.relatedArtists(t.artistId, t.artist), s).slice(0, 4))
+        lists.push((await this.cat.artistTop(rel.id, rel.name, 2, t.genres, t.artist)).map(tag));
+    } catch { /* neighbours are optional */ }
+    const found = [];
+    for (let i = 0; lists.some(l => i < l.length); i++) for (const l of lists) if (i < l.length) found.push(l[i]);
+    this.merge(found, models);
+    const byId = new Map([...this.store.tracks.values()].map(x => [songId(x), x]));
+    const out = [], seen = new Set();
+    for (const x of found) {
+      const got = this.store.tracks.get(x.key) ?? byId.get(songId(x));
+      if (got && got.key !== t.key && !seen.has(got.key)) { seen.add(got.key); out.push(got); }
+    }
+    return out;
+  }
+
   /** Bridge artists for two listeners: related to both people's favourites, or one's favourite related to the other's. */
   async bridge(a, b) {
     const around = async m => {

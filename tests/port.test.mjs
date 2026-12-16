@@ -1040,3 +1040,173 @@ test('Wi-Fi only: no background stocking on mobile data, but a session that runs
     assert.ok(pf.readyTracks().length >= 8, 'just enough to start');
   } finally { if (had) Object.defineProperty(globalThis, 'navigator', had); else delete globalThis.navigator; }
 });
+
+// ---------- web 3.0: "More like this" mid-run ----------
+test('more like this: the next samples lean towards the song, queued ones go back, its neighbours get stocked', async () => {
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await e.api(`/api/profiles/${me}/settings`, { method: 'PUT', body: { ...e.store.profile(me).settings, cleanOnly: false, range: 1 } });
+  await e.prefetcher.runPass(null);
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  const first = await e.api(`/api/session/${s.id}/next?count=4`);
+  const a = e.store.tracks.get(first[0].key);
+  await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: a.key, profileId: me, vote: 'Love', reactionMs: 800 } });
+  await assert.rejects(e.api(`/api/session/${s.id}/like`, { method: 'POST', body: { key: 'nope' } }), x => x.status === 404);
+  const r = await e.api(`/api/session/${s.id}/like`, { method: 'POST', body: { key: a.key, requeue: first.slice(1).map(x => x.key) } });
+  assert.equal(r.requeued, 3, 'unplayed samples go back');
+  const ss = e.sessions.get(s.id);
+  const stocked = await ss.liking;
+  assert.ok(stocked >= 4, `neighbours stocked: ${stocked}`);
+  assert.ok(ss.likeKeys.every(k => e.store.clips.has(k) && e.prefetcher.protected().has(k)), 'stocked clips are kept for this session');
+  const next = [];
+  for (let i = 0; i < 3; i++) next.push(...await e.api(`/api/session/${s.id}/next?count=2`));
+  const near = next.filter(x => e.store.tracks.get(x.key).genres.some(g => a.genres.includes(g)));
+  assert.ok(near.length >= 3, `samples close to the asked-about song in the next 6: ${near.length}`);
+  assert.equal(new Set(next.map(x => x.key)).size, 6);
+  assert.ok(!next.some(x => x.key === a.key));
+  const likePicks = e.store.logs.map(l => JSON.parse(l)).filter(x => x.e === 'pick' && x.run === s.id && x.mode === 'Like');
+  assert.ok(likePicks.length >= 3 && likePicks.length <= 6, `Like picks: ${likePicks.length}`);
+  assert.equal(ss.anchor.left, 6 - likePicks.length);
+  // Undo of the vote that came with it ends the leaning.
+  const s2 = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  const [b] = await e.api(`/api/session/${s2.id}/next?count=1`);
+  await e.api(`/api/session/${s2.id}/vote`, { method: 'POST', body: { key: b.key, profileId: me, vote: 'Love', reactionMs: 800 } });
+  await e.api(`/api/session/${s2.id}/like`, { method: 'POST', body: { key: b.key } });
+  await e.api(`/api/session/${s2.id}/undo`, { method: 'POST', body: { key: b.key } });
+  assert.equal(e.sessions.get(s2.id).anchor, null);
+});
+
+// ---------- web 3.0: diagnostics summary in the app ----------
+test('diagnostics summary: like rate, model accuracy, pick modes, timing and problems from the event log', async () => {
+  const { summarize, summaryText, auc, modeName } = await import('../engine/diagnostics.js');
+  assert.equal(auc([{ p: 0.9, pos: true }, { p: 0.1, pos: false }]), 1);
+  assert.equal(auc([{ p: 0.5, pos: true }, { p: 0.5, pos: false }]), 0.5);
+  assert.equal(modeName('Focus>Probe'), 'Something new');
+  assert.equal(modeName('Guard*'), 'Safe bet');
+  const L = [];
+  const ev = (e, o) => L.push(JSON.stringify({ t: `2026-12-15T10:${String(L.length).padStart(2, '0')}:00Z`, e, ...o }));
+  ev('session_start', { run: 'r1', mood: 'Any', profiles: [{ id: 'me' }] });
+  for (let i = 0; i < 12; i++) {
+    const p = i % 2 ? 0.8 : 0.2;   // the model is right every time
+    ev('pick', { run: 'r1', i, key: 'k' + i, genres: [i < 8 ? 'Pop' : 'Rock'], mode: i < 4 ? 'Probe' : 'Focus', p: [p] });
+    ev('vote', { run: 'r1', key: 'k' + i, profile: 'me', vote: i % 2 ? 'Love' : 'NotThis', rt: 800 + i });
+  }
+  ev('vote', { run: 'r1', key: 'k0', profile: 'me', vote: 'Keep', rt: 700 });   // re-judged after an undo: last word counts
+  ev('undo', { run: 'r1', key: 'k0' });
+  ev('finish', { run: 'r1' });
+  ev('feedback', { run: 'r1', tags: ['Bangers'] });
+  ev('client', { kind: 'first', ms: 40 }); ev('client', { kind: 'stall', ms: 900 }); ev('client', { kind: 'error', msg: 'clip failed: x' });
+  ev('log', { level: 'Warning', msg: 'Prefetch pass failed: offline' });
+  L.push('not json');
+  const d = summarize(L);
+  assert.equal(d.sessions, 1);
+  assert.equal(d.recent[0].judged, 12);
+  assert.equal(d.recent[0].liked, 7, 'six Loves plus the re-judged Keep');
+  assert.equal(d.recent[0].radio, 8 / 12);
+  assert.equal(d.recent[0].undos, 1);
+  assert.equal(d.model.n, 12);
+  assert.ok(d.model.auc > 0.9);
+  assert.deepEqual(d.byMode.map(m => m.mode).sort(), ['Near your taste', 'Something new']);
+  assert.equal(d.firstSampleMs, 40);
+  assert.equal(d.stalls.n, 1);
+  assert.equal(d.problems.length, 2);
+  assert.equal(d.bad, 1);
+  const text = summaryText(d, '3.0-web');
+  assert.ok(text.includes('AUC') && text.includes('Bangers') && text.includes('Prefetch pass failed'));
+
+  // The route: a real demo run shows up.
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = e.store.profiles[0].id;
+  assert.equal((await e.api('/api/diagnostics/summary')).sessions, 0);
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=4`)) await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 600 } });
+  const r = await e.api('/api/diagnostics/summary');
+  assert.equal(r.sessions, 1); assert.equal(r.recent[0].liked, 4); assert.equal(r.likeRate, 1);
+  assert.ok(typeof r.verdict === 'string' && r.text.startsWith('HookMe diagnostics summary'));
+});
+
+// ---------- web 3.0: play on YouTube without saving; auto-export setting ----------
+test('YouTube queue: matched songs play as an unsaved queue (no quota); "find the rest" only searches; auto setting persists', async () => {
+  const yt = fakeYouTube();
+  const backend = memoryBackend();
+  const e = await createEngine({ backend, http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=4`))
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const q0 = await e.api(`/api/runs/${run.id}/youtube/queue`);
+  assert.deepEqual([q0.songs, q0.unmatched, q0.url], [0, 30, null], 'nothing matched yet');
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube/match`, { method: 'POST', body: {} }), x => x.status === 401);
+  const r = await e.api(`/api/runs/${run.id}/youtube/match`, { method: 'POST', body: { token: 'tok' } });
+  const unofficial = run.playlist.filter(p => p.artist.includes('Act C')).length;
+  assert.equal(r.looked, 30);
+  assert.equal(r.songs, 30 - unofficial);
+  assert.equal(r.noOfficial, unofficial);
+  assert.equal(r.unmatched, 0);
+  assert.ok(r.url.startsWith('https://www.youtube.com/watch_videos?video_ids='));
+  assert.equal(r.url.split('=')[1].split(',').length, r.songs);
+  assert.ok(!yt.calls.some(c => c.method === 'POST'), 'nothing created or inserted');
+  assert.deepEqual(r.left, { units: DailyUnits, searches: DailySearches - 30 });
+  // The order follows the playlist; a second lookup is free.
+  const n = yt.calls.length;
+  await e.api(`/api/runs/${run.id}/youtube/match`, { method: 'POST', body: { token: 'tok' } });
+  assert.equal(yt.calls.length, n);
+  // Auto-export is a device setting that survives a reload.
+  assert.equal((await e.api('/api/state')).youtube.auto, false);
+  await e.api('/api/youtube/auto', { method: 'PUT', body: { on: true } });
+  await e.store.saveAll();
+  const e2 = await createEngine({ backend, http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
+  assert.equal((await e2.api('/api/state')).youtube.auto, true);
+  assert.equal((await e2.api(`/api/runs/${run.id}/youtube/queue`)).songs, 30 - unofficial, 'matches are kept');
+});
+
+// ---------- web 3.0: fingerprint check in the browser ----------
+test('fingerprint check: math finds the telling dimensions; the page run downloads, fingerprints, deletes and applies', async () => {
+  const { evaluate, weights, trust, seeded, CalibrationService } = await import('../engine/calibration.js');
+  const { DefaultParams } = await import('../engine/taste.js');
+  const before = DefaultParams.audioVar;
+  try {
+    assert.equal(trust(0.5), 0.1); assert.ok(Math.abs(trust(0.75) - 0.8) < 1e-9); assert.equal(trust(0.9), 0.8); assert.equal(trust(0.3), 0.1);
+    const rng = seeded(7), gauss = () => Math.sqrt(-2 * Math.log(rng() + 1e-12)) * Math.cos(2 * Math.PI * rng());
+    // Playlists differ only in dimensions 3 and 17; the rest is noise.
+    const synth = signal => Array.from({ length: 12 }, (_, p) => Array.from({ length: 12 }, (_, i) => ({ playlist: 'p' + p, artist: `a${p}-${i}`, genres: [p % 3],
+      z: Array.from({ length: 28 }, (_, k) => (signal && (k === 3 || k === 17) ? 2 * Math.sin(p * 1.7 + k) : 0) + gauss()) }))).flat();
+    const good = evaluate(synth(true)), none = evaluate(synth(false));
+    assert.ok(good.aucWeighted > 0.75 && good.audioTrust >= 0.7, JSON.stringify([good.aucWeighted, good.audioTrust]));
+    assert.deepEqual(good.telling.slice(0, 2).sort(), ['loudness', 'timbre 4'], 'dimensions 3 and 17 are the telling ones');
+    assert.ok(Math.abs(none.aucWeighted - 0.5) < 0.06 && none.audioTrust < 0.3, JSON.stringify([none.aucWeighted, none.audioTrust]));
+    assert.ok(weights(synth(true))[3] > 2 && weights(synth(true))[0] < 1);
+
+    // The service, end to end on the demo catalog; the "page" fingerprints whatever analysis/todo hands out.
+    CalibrationService.TickMs = 10;
+    const backend = memoryBackend();
+    const e = await createEngine({ backend, http: noNet, demo: true, autostart: false });
+    assert.throws(() => e.calibration.start({ nav: { connection: { type: 'cellular' } } }), /Wi-Fi/);
+    const clipsBefore = e.store.clips.size;
+    const v = await e.api('/api/calibration/start', { method: 'POST' });
+    assert.equal(v.running, true);
+    let posted = 0;
+    for (let i = 0; i < 2000 && e.calibration.running; i++) {
+      for (const t of await e.api('/api/analysis/todo?count=4')) {
+        const tr = e.store.tracks.get(t.key), g = tr.genres[0] ?? 0;
+        assert.ok(tr.source.startsWith('calib:') || e.calibration.pending.size === 0, 'its clips are fingerprinted first');
+        await e.api('/api/analysis', { method: 'POST', body: { key: t.key, version: 1, vector: Array.from({ length: 28 }, (_, k) => (k === 5 ? g / 10 : 0) + Math.sin(posted * 7.1 + k * 3.3)) } });
+        posted++;
+      }
+      await new Promise(r => setTimeout(r, 5));
+    }
+    const r = (await e.api('/api/calibration')).result;
+    assert.ok(r && r.tracks >= 40, `result: ${JSON.stringify(r && { tracks: r.tracks, status: e.calibration.status })}`);
+    assert.ok(r.aucWeighted > 0.7, `demo playlists are one genre each and the fake fingerprint encodes it: ${r.aucWeighted}`);
+    assert.equal(e.store.clips.size, clipsBefore, 'every downloaded clip was deleted again');
+    assert.equal(DefaultParams.audioVar, r.audioTrust);
+    assert.equal(e.store.audioWeights.length, 28);
+    assert.ok(e.prefetcher.readyTracks().every(t => !t.source.startsWith('calib:')), 'never sampled');
+    await e.store.saveAll();
+    DefaultParams.audioVar = before;
+    const e2 = await createEngine({ backend, http: noNet, demo: true, autostart: false });
+    assert.equal(DefaultParams.audioVar, r.audioTrust, 'applied again on the next start');
+    assert.deepEqual((await e2.api('/api/calibration')).result.aucWeighted, r.aucWeighted);
+  } finally { DefaultParams.audioVar = before; CalibrationService.TickMs = 1000; }
+});

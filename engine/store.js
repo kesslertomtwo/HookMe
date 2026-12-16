@@ -49,7 +49,7 @@ export function idbBackend(dbName = 'hookme') {
   };
 }
 
-const NAMES = ['profiles', 'tracks', 'clips', 'runs', 'ytMatches', 'hookMarks', 'pairs', 'artistContext', 'audioStats', 'audioWeights', 'genres', 'logs', 'fixes', 'youtube'];
+const NAMES = ['profiles', 'tracks', 'clips', 'runs', 'ytMatches', 'hookMarks', 'pairs', 'artistContext', 'audioStats', 'audioWeights', 'genres', 'logs', 'fixes', 'youtube', 'calibration'];
 
 export class AppStore {
   constructor(backend) { this.backend = backend; this.models = new Map(); this.saving = Promise.resolve(); }
@@ -71,6 +71,7 @@ export class AppStore {
     s.genres = v.genres ?? [];
     s.logs = v.logs ?? [];
     s.fixes = v.fixes ?? [];
+    s.calibration = v.calibration ?? null;   // fingerprint check result (web 3.0)
     s.youtube = v.youtube ?? {};   // { clientId, quota: { day, used } }
     // Clip records whose bytes are gone (storage cleared by the browser) would serve nothing: drop them.
     const have = new Set(await backend.clipKeys());
@@ -118,7 +119,7 @@ export class AppStore {
       profiles: this.profiles, tracks: [...this.tracks.values()], clips: [...this.clips.values()], runs: this.runs,
       ytMatches: this.ytMatches, hookMarks: this.hookMarks, pairs: this.pairs, artistContext: this.artistContext,
       audioStats: { version: this.audioStats.version, n: this.audioStats.n, mean: this.audioStats.mean, m2: this.audioStats.m2 },
-      audioWeights: this.audioWeights, genres: this.genres, logs: this.logs, fixes: this.fixes, youtube: this.youtube,
+      audioWeights: this.audioWeights, genres: this.genres, logs: this.logs, fixes: this.fixes, youtube: this.youtube, calibration: this.calibration,
     };
     const models = [...this.models].map(([id, m]) => [`model-${id}`, m.toJSON()]);
     this.saving = this.saving.then(async () => {

@@ -16,7 +16,7 @@ export class SessionService {
     this.rng = Math.random;
     prefetcher.protected = () => {
       const keep = new Set(this.crowdKeep());
-      for (const s of this.sessions.values()) for (const k of s.served) keep.add(k);
+      for (const s of this.sessions.values()) { for (const k of s.served) keep.add(k); for (const k of s.likeKeys ?? []) keep.add(k); }
       return keep;
     };
   }
@@ -176,8 +176,48 @@ export class SessionService {
         got = [...keep, ...r2.picks];
       }
     }
+    // "More like this": about half of the next few samples come from the songs closest to the one the listener asked about.
+    if (s.anchor?.left > 0 && got.length) ({ got, tr } = this.#nearAnchor(s, got, tr, rest, gps[0]));
     picks.push(...got); traces.push(...tr);
     return { picks, traces, crowd };
+  }
+
+  #nearAnchor(s, got, tr, rest, gp) {
+    const a = this.store.tracks.get(s.anchor.key);
+    if (!a) { s.anchor = null; return { got, tr }; }
+    const ax = this.taste.itemOf(a), av = gp.selfVar(ax);
+    const sim = x => gp.itemKernel(ax, x) / Math.sqrt(av * gp.selfVar(x) || 1);
+    const n = Math.min(s.anchor.left, Math.ceil(got.length / 2)), keep = got.slice(0, got.length - n), taken = new Set(keep.map(t => t.key));
+    const used = (s.anchor.artists ??= []), artists = new Map([...keep.map(t => [artistKey(t), 1]), ...used.map(k => [k, 1])]), near = [];
+    for (const { t, v } of rest.filter(t => !taken.has(t.key) && songId(t) !== songId(a)).map(t => ({ t, v: sim(this.taste.itemOf(t)) })).sort((x, y) => y.v - x.v)) {
+      if (near.length >= n) break;
+      const k = artistKey(t);
+      if (artists.get(k)) continue;   // one song per artist over the whole lean, the asked-about artist included
+      artists.set(k, 1); used.push(k); near.push({ t, v });
+    }
+    // Not enough close songs on hand yet (their artist's neighbours are still downloading): keep the normal picks.
+    const fill = got.filter(t => !taken.has(t.key) && !near.some(x => x.t.key === t.key)).slice(0, n - near.length);
+    s.anchor.left -= near.length;
+    const out = [...keep, ...near.map(x => x.t), ...fill], keys = new Set(out.map(t => t.key));
+    return { got: out, tr: [...tr.filter(x => keys.has(x.key) && !near.some(y => y.t.key === x.key)), ...near.map(x => ({ key: x.t.key, mode: 'Like', sim: Math.round(x.v * 1000) / 1000 }))] };
+  }
+
+  /**
+   * "More like this" (web 3.0): the listener wants more like this sample. The next LikeSpan samples lean towards it
+   * (about half of each batch), and its artist's neighbours are fetched and stocked in the background.
+   * requeue: samples the page had chosen but not played yet; they go back, so the change is heard at once.
+   */
+  static LikeSpan = 6;
+  moreLike(id, key, requeue = []) {
+    const s = this.get(id), t = this.store.tracks.get(key);
+    if (!t || !s.served.includes(key)) throw err('Not a sample of this session', 404);
+    const voted = new Set(s.run.votes.map(v => v.trackKey));
+    let back = 0;
+    for (const k of requeue) { const i = s.served.indexOf(k); if (i >= 0 && k !== key && !voted.has(k)) { s.served.splice(i, 1); back++; } }
+    s.anchor = { key, left: SessionService.LikeSpan };
+    this.store.log('more_like', { run: s.run.id, key, title: t.title, artist: t.artist, requeued: back });
+    s.liking = this.prefetcher.stockLike(t).then(keys => { (s.likeKeys ??= []).push(...keys); return keys.length; }).catch(() => 0);
+    return { key, left: s.anchor.left, requeued: back };
   }
 
   toDto(t, names, hookOffset = null) {
@@ -271,6 +311,7 @@ export class SessionService {
       s.run.votes.splice(u.votes);
       undone++;
     }
+    if (s.anchor?.key === key) s.anchor = null;   // "more like this" came with the vote being taken back
     st.log('undo', { run: s.run.id, key, votes: undone });
     return { key, undone };
   }
