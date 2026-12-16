@@ -443,20 +443,28 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 (stage 1 code complete, web 1.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file.
+Updated 2026-12-15 18:45 (web 2.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
-| Repo root: PLAN.md (architecture, stages, user actions), LEDGER.md (this), index.html + app/ (web UI), engine/ (browser port), tests/ (node tests + fixtures + ui/smoke_web.py), probe/ | **needed** |
-| lab/: C# reference app, simulator (`--sim`), tuning (`--tune`), diagnostics report (`--diag`), golden-vector writer (`--fixtures ../tests/fixtures/taste.json`) | **needed** (source of truth for algorithm behaviour) |
-| lab/src/HookMe/wwwroot (app.js, window.js, index.html, app.css): the UI to reuse in the web app | **needed** |
-| Phone check results (Android Firefox: Deezer JSONP ok, direct blocked; Apple direct ok; previews decode) | **needed** (recorded under Phone-only plan) |
-| User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people converging remotely | **needed** (Current direction + PLAN.md) |
-| User's product direction from chat: personal first, product later; Hook + Converge halves; "bangers in 3–5 min"; duo/dating angle; region US + language; Hooked = super-like shared with similar users; crowd signals; out-of-sample validation; "mix it up on the first run" | **needed** (Status sections) |
-| Cloudflare free-tier facts (SQLite Durable Objects on Free plan, 100k requests/day, 10 ms CPU, WebSocket msgs billed 20:1) | reference only |
-| API research (Spotify lockdown, Deezer endpoints, Apple RSS, Last.fm, ListenBrainz auth, YouTube quota) | reference only |
-| Trademark checks (VibeCheck/VybCheck/UVibeMe/HookMe); old name GutCheck | reference only |
-| HookMe.zip deliveries v0.1–v0.9 (same code as lab/) | not needed |
+| Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
+| lab/: C# reference app + simulator. Several web fixes are not mirrored there (see "Lab divergence" notes in web 1.0–1.3) | **needed** (algorithm reference; no new user features) |
+| User's phone/PC traces and CSV from 2026-12-15 (hookme-trace-…1657.jsonl, …1746.jsonl, HookMe_2026-12-15_1653.csv) | reference only (findings summarised in web 1.1–1.3) |
+| User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people; "not this one" must never mean "genre is good" (blind mode; people are loath to reject genres); preload on page open; nicer design without losing speed; keep improving autonomously | **needed** (recorded in the status sections) |
+| Cloudflare free-tier facts, API research, trademark checks | reference only |
+| HookMe.zip deliveries v0.1–v0.9 | not needed |
 | Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
+
+### Working rules for this repo
+- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
+- After changing any shipped file: `node tools/build-sw.mjs` (sw.test fails otherwise). Bump `VERSION` in engine/model.js per release.
+- Measure before and after algorithm changes: `node tests/sim_variety.mjs 3 12 2` and `… 3 12 5`; for speed, `tests/ui/first_sample.py` and `tests/bench_next.mjs`.
+
+### Next candidates (not started)
+1. **User action:** create the YouTube Web client (YOUTUBE_SETUP.md), then a first real export to verify GIS + API on Android Firefox.
+2. Stage 3 relay + groups: needs the user's Cloudflare account and token. Group algorithm (soft-min vs veto + champions) should be simulated first; the lab simulator is C# and dotnet isn't available in Claude's sandbox, so consider porting Sim.cs to JS.
+3. Diagnostics report in the browser (the lab report reads the .jsonl today).
+4. Fingerprint calibration port (heavy download; PC/Wi-Fi only).
+5. Mirror the web fixes into lab/ when dotnet is available.
 
 ### Web port progress (stage 1)
 - [x] engine/taste.js: TasteGP, kernel-mix selection, fantasize, pLike/reward/noise, acquisition (phases, variety rules, trace), N-person joint, overlap, prior. Matches C# golden vectors exactly (`node --test tests/*.test.mjs`).
