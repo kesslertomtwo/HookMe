@@ -21,7 +21,7 @@ export class TasteService {
 
   observations(profileId, current = []) {
     const st = this.store, sampleMs = st.profile(profileId).settings.sampleSeconds * 1000;
-    const runs = st.runs.filter(r => r.profileIds.includes(profileId));
+    const runs = [...(st.guestRuns?.get(profileId) ?? []), ...st.runs.filter(r => r.profileIds.includes(profileId))];
     const last = new Map();
     runs.forEach((r, i) => { for (const v of r.votes) if (v.profileId === profileId) last.set(v.trackKey, { v, mood: r.mood, ago: runs.length - i }); });
     for (const { v, mood } of current) if (v.profileId === profileId) last.set(v.trackKey, { v, mood, ago: 0 });

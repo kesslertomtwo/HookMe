@@ -4,6 +4,7 @@ import { idbBackend } from '../engine/store.js';
 import { browserHttp } from '../engine/catalog.js';
 import { encodeShare, decodeShare, shareSeeds, SHARE_PREFIX } from '../engine/share.js';
 import { matchCardBlob } from './card.js';
+import { RoomClient, createRoom, roomExists, normCode } from './room.js';
 
 // The web app runs the whole engine in this page: api() calls go to engine/api.js instead of a server.
 // ?demo uses the offline demo catalog (generated tones) in its own storage, for trying things out and for tests.
@@ -451,7 +452,10 @@ async function topUp() {
     try {
       const items = await api(`/api/session/${session.id}/next?count=2`);
       if (!items.length) { console.warn('server returned no samples', done, queue.length, loading); session.planned = done + queue.length + loading - 1; break; }
-      for (const it of items) queue.push(Object.assign(loadSample(it).catch(e => {
+      for (const it of items) queue.push(Object.assign(loadSample(it).then(x => {
+        if (session.room && it.track) room?.client.toAll({ k: 'preload', track: it.track, offset: x.offset });   // friends' phones fetch it ahead
+        return x;
+      }).catch(e => {
         clog('error', `clip failed: ${e?.message ?? e}`, null, it.key);
         api(`/api/session/${session.id}/lost`, { method: 'POST', body: { key: it.key, offset: 0 } }).catch(() => {});
         return null;
@@ -527,6 +531,7 @@ function castVote(player, vote, fromPartnerPhone = false, at = performance.now()
   if (vote === 'Hooked') buzz([30, 60, 30]); else if (vote !== 'Skip') buzz(25);
   $(`.votes[data-p="${player}"] [data-v="${vote}"]`)?.classList.add('chosen');
   const s = pending.sample;
+  if (session.member) { memberVote(s, vote, ms); return; }   // a room member: the host counts it; this phone learns it
   api(`/api/session/${session.id}/vote`, { method: 'POST', body: {
     key: s.key, profileId: session.players[player], vote, reactionMs: ms,
     offset: s.offset, picker: s.picker, features: s.features, replays: pending.replays } }).catch(() => {});
@@ -573,13 +578,19 @@ async function judge(sample) {
   mediaMeta(sample);
   const decided = new Promise(res => pending = { sample, started: performance.now(), votes: new Map(), resolve: res, replays: 0 });
   play(sample);
-  if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
+  if (session.room) room?.client.toAll({ k: 'play', key: sample.key, i: done, offset: sample.offset });
+  else if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
   const timeout = new Promise(res => setTimeout(res, (settings.sampleSeconds + (session.kid ? 8 : session.converge ? 4 : 3)) * 1000));   // small children take their time
   await Promise.race([decided, timeout, new Promise(res => finishWaiter = res), new Promise(res => undoWake = res)]);
   stop();
   if (undoAsked) { pending = null; return 'undo'; }   // back to the previous sample; this one plays again after it
   // Anyone who didn't vote in time counts as a skip (no signal).
   session.players.forEach((pid, i) => { if (!pending.votes.has(i)) castVote(i, 'Skip'); });
+  if (session.room) {
+    const votes = session.players.map((_, i) => pending.votes.get(i));
+    room?.client.toAll({ k: 'tally', key: sample.key, i: done, planned: session.planned, votes: session.memberOf.map((m, i) => [m, votes[i]]) });
+    $('#matchLine').textContent = `${votes.filter(v => ['Love', 'Keep', 'Hooked'].includes(v)).length} of ${votes.length} liked it`; $('#matchLine').hidden = false;
+  }
   const v = [...pending.votes.values()][0];
   pulse.className = `pulse v-${v}`;
   $('#reveal').innerHTML = revealHtml(sample);
@@ -606,6 +617,217 @@ async function takeBack(current) {
 }
 $('#undoBtn').onclick = askUndo;
 function replay() { if (!pending) return; pending.replays++; pending.started = performance.now(); play(pending.sample); }
+
+// ---------- rooms: friends anywhere (web 3.2) ----------
+// The host's engine picks for everyone (each member is a guest built from the votes their phone sends); every phone
+// fetches and plays the clip itself and votes; the relay only passes messages. Spec: PLAN.md "Room in the app".
+let room = null;   // { client, code, me, name, guests: Map(memberId → { gid, name, votes, clean }), m: member state }
+const roomLink = code => `${location.origin}${location.pathname}#room=${code}`;
+function roomScreen(code = '') {
+  if (room) { renderRoom(); show('room'); return; }
+  $('#roomAs').textContent = profile(p1())?.name ?? '';
+  $('#roomStart').hidden = false; $('#roomLobby').hidden = true;
+  if (code) { $('#roomCode').value = code; $('#roomMsg').textContent = `Tap Join to join room ${code}.`; }
+  show('room');
+}
+$('#roomOpen').onclick = () => roomScreen();
+$('#roomBack').onclick = () => roomScreen();
+function roomAllowed() {
+  if (profile(p1())?.settings.kid) { $('#roomMsg').textContent = "Kid profiles can't join rooms yet. Pick a grown-up's profile on the setup screen."; return false; }
+  return true;
+}
+$('#roomCreate').onclick = async () => {
+  if (!roomAllowed()) return;
+  audio().resume(); mediaPrime();
+  $('#roomCreate').disabled = true; $('#roomMsg').textContent = 'Making a room…';
+  try { enterRoom(await createRoom()); } catch (e) { $('#roomMsg').textContent = e.message; }
+  finally { $('#roomCreate').disabled = false; }
+};
+$('#roomJoinForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!roomAllowed()) return;
+  audio().resume(); mediaPrime();
+  const code = normCode($('#roomCode').value);
+  if (code.length !== 6) { $('#roomMsg').textContent = 'Room codes have 6 letters and numbers.'; return; }
+  try {
+    if (!await roomExists(code)) { $('#roomMsg').textContent = 'No room with that code. Rooms end 2 hours after the last activity.'; return; }
+    enterRoom(code);
+  } catch (err) { $('#roomMsg').textContent = err.message; }
+};
+function enterRoom(code) {
+  const me = profile(p1());
+  room = { code, me: me.id, name: me.name, guests: new Map(), m: null, status: 'Connecting…' };
+  room.client = new RoomClient(code, me.name, {
+    onWelcome: () => { if (!room.client.isHost) sendTaste(); room.status = room.client.isHost ? 'Invite friends with the code or the link. Start when they show up.' : 'Waiting for the host to start.'; renderRoom(); },
+    onMembers: () => renderRoom(),
+    onMessage: (from, d) => onRoomMsg(from, d).catch(e => clog('error', `room: ${e.message}`)),
+    onError: e => { room && (room.status = e.msg); renderRoom(); },
+    onState: st => { if (room && st === 'reconnecting') { room.status = 'Connection lost; reconnecting…'; renderRoom(); } },
+  });
+  room.client.connect();
+  history.replaceState(null, '', `${location.pathname}${location.search}#room=${code}`);
+  $('#roomTitle').textContent = code;
+  $('#roomStart').hidden = true; $('#roomLobby').hidden = false;
+  renderRoom(); show('room');
+}
+function renderRoom() {
+  if (!room) return;
+  const c = room.client, host = c.isHost;
+  $('#roomMembers').innerHTML = c.members.map(m => {
+    const st = !m.online ? 'offline' : m.id === c.host ? 'host' : host ? (room.guests.has(m.id) ? 'ready' : 'joining…') : m.id === c.id ? 'you' : 'here';
+    return `<li><span>${esc(m.name)}${m.id === c.id ? ' (you)' : ''}</span><span class="st${st === 'ready' || st === 'host' ? ' ok' : ''}">${st}</span></li>`;
+  }).join('');
+  $('#roomStatus').textContent = room.status;
+  const ready = [...room.guests.keys()].filter(id => c.members.find(m => m.id === id)?.online).length;
+  $('#roomGo').hidden = !host;
+  $('#roomGo').disabled = ready < 1;
+  $('#roomGo').textContent = ready < 1 ? 'Waiting for friends…' : `Start listening together (${ready + 1} people)`;
+  $('#roomShare').hidden = !host;
+}
+$('#roomShare').onclick = async () => {
+  const url = roomLink(room.code), text = `Listen with me on HookMe: room ${room.code}`;
+  if (touch && navigator.share) { try { await navigator.share({ title: 'HookMe room', text, url }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
+  room.status = (await copyText(`${text}\n${url}`, 'Invite copied. Paste it into a message.')) ?? url; renderRoom();
+};
+$('#roomLeave').onclick = () => leaveRoom();
+function leaveRoom() {
+  if (!room) return;
+  room.client.close();
+  if (room.client.isHost) api('/api/group/end', { method: 'POST' }).catch(() => {});
+  room = null;
+  history.replaceState(null, '', location.pathname + location.search);
+  show('setup');
+}
+async function sendTaste() {
+  const t = await api(`/api/group/taste/${encodeURIComponent(room.me)}`);
+  room.client.send(room.client.host, { k: 'taste', name: t.name, clean: t.clean, obs: t.obs });
+}
+
+// Host: start a session with every online member whose taste has arrived.
+$('#roomGo').onclick = async () => {
+  audio().resume(); mediaPrime();
+  const online = new Set(room.client.members.filter(m => m.online).map(m => m.id));
+  const members = [...room.guests].filter(([id]) => online.has(id));
+  if (!members.length) return;
+  $('#roomGo').disabled = true;
+  try {
+    clearTimeout(saveTimer);
+    await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: settings });
+    const clean = settings.cleanOnly || members.some(([, g]) => g.clean);
+    const s = await api('/api/session', { method: 'POST', body: { profileIds: [p1(), ...members.map(([, g]) => g.gid)], mood, group: true, clean } });
+    session = { ...s, players: [p1(), ...members.map(([, g]) => g.gid)], memberOf: [room.client.id, ...members.map(([id]) => id)], converge: true, room: true, kid: false };
+    queue = []; done = 0; finishing = false; judged = []; undoAsked = false; warm = null;
+    $('#undoBtn').hidden = true; $('#likeBtn').hidden = true; $('#finishEarly').hidden = false;
+    room.client.toAll({ k: 'start', mood, planned: s.planned, sampleSeconds: s.sampleSeconds, names: [room.name, ...members.map(([, g]) => g.name)] });
+    renderVoteRows(); mediaOn();
+    $('#matchLine').hidden = true; $('#joinBanner').hidden = true;
+    $('#playHint').textContent = `Listening together: ${[room.name, ...members.map(([, g]) => g.name)].join(', ')}.`;
+    show('play');
+    topUp(); loop();
+  } catch (e) { room.status = e.message; renderRoom(); }
+  finally { $('#roomGo').disabled = false; }
+};
+// Host, after the playlist: everyone gets it; members send their (now updated) taste again for the next round.
+async function roomDone(run) {
+  const wire = await api(`/api/runs/${run.id}/wire`);
+  room.client.toAll({ k: 'done', playlist: wire, match: run.match ? { compatibility: run.match.compatibility, bothLiked: run.match.bothLiked } : null, names: run.names });
+  room.guests.clear();
+  room.client.toAll({ k: 'resend' });
+  room.status = 'Done! Start another round when everyone is back.';
+}
+
+async function onRoomMsg(from, d) {
+  if (!room || !d || typeof d.k !== 'string') return;
+  const c = room.client;
+  if (c.isHost) {
+    if (d.k === 'taste') {
+      const g = await api('/api/group/guest', { method: 'POST', body: { id: from, name: d.name, obs: d.obs, clean: d.clean } });
+      room.guests.set(from, { gid: g.id, name: String(d.name ?? 'Friend'), votes: g.votes, clean: !!d.clean });
+      renderRoom();
+    } else if (d.k === 'vote' && session?.room && pending?.sample.key === d.key) {
+      const i = session.memberOf.indexOf(from);
+      if (i > 0 && !pending.votes.has(i) && ['Love', 'Keep', 'NotThis', 'KillGenre', 'Hooked', 'Skip'].includes(d.vote)) {
+        api(`/api/session/${session.id}/vote`, { method: 'POST', body: { key: d.key, profileId: session.players[i], vote: d.vote, reactionMs: Math.round(+d.rt || 0) } }).catch(() => {});
+        castVote(i, d.vote, true);
+      }
+    }
+    return;
+  }
+  if (from !== c.host) return;   // members take instructions from the host only
+  if (d.k === 'resend') sendTaste();
+  else if (d.k === 'start') memberStart(d);
+  else if (d.k === 'preload' && room.m) memberPreload(d);
+  else if (d.k === 'play' && room.m) memberPlay(d);
+  else if (d.k === 'tally' && room.m) memberTally(d);
+  else if (d.k === 'done' && room.m) memberDone(d);
+}
+
+// Member side: this phone plays what the host says, votes, and keeps its own run.
+async function memberStart(d) {
+  stop(); stopPreview?.();
+  // Set up at once: the host's first samples follow right behind this message.
+  const m = room.m = { run: null, preload: new Map(), seconds: +d.sampleSeconds || settings.sampleSeconds, planned: +d.planned || 30 };
+  m.runP = api('/api/group/local/start', { method: 'POST', body: { profileId: room.me, mood: d.mood, room: room.code, names: d.names } }).then(r => { m.run = r.id; });
+  session = { member: true, players: [room.me], planned: room.m.planned, kid: false, converge: false, room: false };
+  pending = null; queue = []; done = 0;
+  renderVoteRows(); mediaOff();
+  $('#undoBtn').hidden = true; $('#likeBtn').hidden = true; $('#finishEarly').hidden = true; $('#matchLine').hidden = true; $('#joinBanner').hidden = true;
+  $('#playHint').textContent = `Listening together: ${(d.names ?? []).join(', ')}. The host's phone picks the songs.`;
+  $('#progress').style.width = '0%'; $('#count').textContent = ''; $('#reveal').innerHTML = '';
+  show('play');
+}
+function memberPreload(d) {
+  if (!d.track?.key || room.m.preload.has(d.track.key)) return;
+  const names = (d.track.genres ?? []).map(g => genres.find(x => x.id === g)?.name).filter(Boolean);
+  room.m.preload.set(d.track.key, (async () => {
+    const c = await api('/api/group/clip', { method: 'POST', body: { track: d.track, country: settings.country } });
+    const decoded = await decoder().decodeAudioData(await clipBuffer(c.clipUrl));
+    return { key: d.track.key, title: d.track.title, artist: d.track.artist, genres: names, track: d.track, buffer: decoded,
+      offset: Math.min(Math.max(0, +d.offset || 0), Math.max(0, decoded.duration - room.m.seconds)) };
+  })().catch(() => null));
+}
+async function memberPlay(d) {
+  const p = room.m.preload.get(d.key);
+  const s = p ? await p : null;
+  if (!s) { room.client.send(room.client.host, { k: 'vote', key: d.key, vote: 'Skip', rt: 0 }); return; }   // couldn't load it here
+  room.m.now = d.key;
+  $('#count').textContent = `${d.i}`;
+  $('#pulse').className = 'pulse on';
+  $('#reveal').innerHTML = settings.blind ? '' : revealHtml(s);
+  $('#matchLine').hidden = true;
+  document.querySelectorAll('.votes button').forEach(b => b.classList.remove('chosen'));
+  pending = { sample: s, started: performance.now(), votes: new Map(), resolve: () => {}, replays: 0 };
+  mediaMeta?.(s);
+  play(s, room.m.seconds);
+}
+function memberVote(s, vote, ms) {
+  room.client.send(room.client.host, { k: 'vote', key: s.key, vote, rt: ms });
+  const m = room.m;
+  m.runP.then(() => api('/api/group/local/vote', { method: 'POST', body: { run: m.run, track: s.track, vote, rt: ms } })).catch(() => {});
+}
+function memberTally(d) {
+  if (room.m.now !== d.key) return;
+  stop();
+  const mine = pending?.votes.get(0) ?? 'Skip', votes = (d.votes ?? []).map(x => x[1]);
+  $('#pulse').className = `pulse v-${mine}`;
+  if (pending?.sample) $('#reveal').innerHTML = revealHtml(pending.sample);
+  $('#matchLine').textContent = `${votes.filter(v => ['Love', 'Keep', 'Hooked'].includes(v)).length} of ${votes.length} liked it`; $('#matchLine').hidden = false;
+  $('#progress').style.width = `${(100 * (+d.i || 0) / Math.max(1, +d.planned || room.m.planned)).toFixed(1)}%`;
+  room.m.preload.delete(d.key);
+  pending = null;
+}
+async function memberDone(d) {
+  stop(); pending = null;
+  await room.m.runP;
+  await new Promise(r => setTimeout(r, 300));   // the last vote's local save goes first
+  const r = await api('/api/group/local/finish', { method: 'POST', body: { run: room.m.run, playlist: d.playlist, match: d.match } });
+  room.m = null; session = null;
+  $('#finishEarly').hidden = false;
+  room.status = 'Done! Waiting for the host to start another round.';
+  renderResult({ ...r, names: d.names ?? r.names, match: null });
+  show('result');
+}
+addEventListener('hashchange', () => { const m = location.hash.match(/^#room=([A-Za-z0-9]{6})$/); if (m && !room && engine) roomScreen(normCode(m[1])); });
 
 // ---------- lock screen and headset controls (web 3.0) ----------
 // Samples play through Web Audio, which the phone's media controls can't see. A looping, nearly silent <audio> element
@@ -655,7 +877,7 @@ function mediaOff() {
 // ---------- "More like this" (web 3.0): counts as Love, and the next few samples lean towards this one ----------
 // Samples already chosen and decoded go back to the engine, so the change is heard from the very next sample.
 async function moreLike(at = performance.now()) {
-  if (!pending || !session || session.kid || session.players.length > 1 || pending.liked) return;
+  if (!pending || !session || session.kid || session.member || session.players.length > 1 || pending.liked) return;
   const s = pending.sample;
   pending.liked = true;
   $('#likeBtn').classList.add('on');
@@ -848,7 +1070,7 @@ async function finish() {
   mediaOff();
   clearInterval(hostPoll);
   const pairs = await api(`/api/session/${session.id}/playoff`, { method: 'POST' }).catch(() => []);
-  if (pairs.length) await runPlayoff(pairs);
+  if (pairs.length && !session.room) await runPlayoff(pairs);   // rooms skip the A/B playoff (five people, one phone each)
   // The extra songs were being fetched during the playoff. If they still aren't in after a moment, say what's
   // happening instead of leaving the last screen hanging.
   const building = setTimeout(async () => {
@@ -862,6 +1084,7 @@ async function finish() {
     clearTimeout(building);
     renderResult(run);
     show('result');
+    if (session.room && room) roomDone(run);
     if (state?.youtube?.auto && state.youtube.hasClient) ytAuto();
   } catch (e) { clearTimeout(building); alertBox(e.message); show('setup'); }
   refreshState();
@@ -896,7 +1119,7 @@ let run;
 function renderResult(r) {
   run = r;
   const when = new Date(r.startedAt).toLocaleString();
-  $('#resultTitle').textContent = r.names?.length === 2 ? `Our playlist: ${r.names.join(' & ')}` : `${r.playlist.length} songs from ${r.votes} gut calls`;
+  $('#resultTitle').textContent = r.names?.length >= 2 ? `Our playlist: ${r.names.slice(0, -1).join(', ')} & ${r.names.at(-1)}` : `${r.playlist.length} songs from ${r.votes} gut calls`;
   const m = r.match;
   $('#matchBanner').hidden = !m;
   if (m) $('#matchBanner').textContent = `${m.compatibility}% match · ${m.bothLiked} songs you both liked` +
@@ -915,6 +1138,7 @@ function renderResult(r) {
   ytButtonLabel();
   ytQueue();
   $('#cardBtn').hidden = !(r.match && r.names?.length === 2);
+  $('#roomBack').hidden = !room;
 }
 
 // ---------- match card (web 3.0): a picture of a duo run's match, to share ----------
@@ -1275,6 +1499,7 @@ window.__gutcheck = () => ({ done, planned: session?.planned, queued: queue.leng
   renderProfiles(); renderMoods(); renderSettings();
   if (location.hash.startsWith(SHARE_PREFIX)) await openShared();
   genres = await api('/api/genres').catch(() => []);
+  { const m = location.hash.match(/^#room=([A-Za-z0-9]{6})$/); if (m) roomScreen(normCode(m[1])); }
   renderGenres();
   warmSoon(0);
   // Until there is something to preload (first run: the cache is still filling), keep trying.

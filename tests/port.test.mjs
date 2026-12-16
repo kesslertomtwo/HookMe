@@ -1234,3 +1234,80 @@ test('group rule: mix 0 is the old soft-min; the least-served member leads; a pr
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
   assert.equal(run.playlist.length, 30);
 });
+
+// ---------- web 3.2: rooms (host engine + member engines, messages passed directly) ----------
+test('room: members send taste, host samples for everyone, each phone learns its own votes, guests vanish after', async () => {
+  const host = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const mk = async () => createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const m1 = await mk(), m2 = await mk();
+  const H = host.store.profiles[0].id;
+  // Member 1 has history: a solo run that loved Jazz (129). Member 2 is new and wants clean lyrics.
+  const p1 = m1.store.profiles[0].id;
+  await m1.api(`/api/profiles/${p1}/settings`, { method: 'PUT', body: { ...m1.store.profile(p1).settings, cleanOnly: false } });
+  const sr = await m1.api('/api/session', { method: 'POST', body: { profileIds: [p1], mood: 'Any' } });
+  const heard = [];
+  for (let i = 0; i < 5; i++) for (const it of await m1.api(`/api/session/${sr.id}/next?count=2`)) {
+    heard.push(it.key);
+    await m1.api(`/api/session/${sr.id}/vote`, { method: 'POST', body: { key: it.key, profileId: p1, vote: it.genres.includes('Jazz') ? 'Love' : 'NotThis', reactionMs: 900 } });
+  }
+  await m1.api(`/api/session/${sr.id}/finish`, { method: 'POST' });
+  const t1 = await m1.api(`/api/group/taste/${p1}`);
+  assert.equal(t1.obs.length, 10); assert.ok(t1.obs.every(o => o.track.key && o.track.audio !== undefined));
+  assert.ok(JSON.stringify(t1).length < 300_000);
+  const t2 = await m2.api(`/api/group/taste/${m2.store.profiles[0].id}`);
+  assert.equal(t2.obs.length, 0);
+
+  const g1 = await host.api('/api/group/guest', { method: 'POST', body: { id: 'member-one', name: t1.name, obs: t1.obs, clean: t1.clean } });
+  const g2 = await host.api('/api/group/guest', { method: 'POST', body: { id: 'member-two', name: 'Maya', obs: t2.obs, clean: true } });
+  assert.equal(g1.votes, 10); assert.equal(g2.id, 'guest:member-two');
+  await assert.rejects(host.api('/api/group/guest', { method: 'POST', body: { id: 'x', obs: [] } }), /member id/);
+  assert.equal((await host.api('/api/state')).profiles.length, 1, 'guests are not listed as this phone\'s people');
+  await assert.rejects(host.api('/api/session', { method: 'POST', body: { profileIds: [H, g1.id, g2.id], mood: 'Any' } }), /One or two/);
+  const s = await host.api('/api/session', { method: 'POST', body: { profileIds: [H, g1.id, g2.id], mood: 'Any', group: true, clean: true } });
+  const runs = {};
+  for (const [e, name] of [[m1, 'm1'], [m2, 'm2']]) runs[name] = (await e.api('/api/group/local/start', { method: 'POST', body: { profileId: e.store.profiles[0].id, mood: 'Any', room: 'ABCDEF', names: ['Me', 'Me', 'Maya'] } })).id;
+  let n = 0;
+  while (n < 12) {
+    const items = await host.api(`/api/session/${s.id}/next?count=2`);
+    if (!items.length) break;
+    for (const it of items) {
+      n++;
+      assert.ok(it.track && it.track.key === it.key, 'the host sends the track itself');
+      assert.ok(!heard.includes(it.key), 'nobody hears what they already judged');
+      assert.equal(host.store.tracks.get(it.key).explicit, false, 'clean for everyone when one member asks');
+      for (const [e, gid, name] of [[m1, g1.id, 'm1'], [m2, g2.id, 'm2']]) {
+        const c = await e.api('/api/group/clip', { method: 'POST', body: { track: it.track } });
+        assert.ok((await e.clip(c.clipUrl.slice(5))).bytes.length > 1000);
+        const vote = name === 'm1' && it.genres.includes('Jazz') ? 'Love' : 'Keep';
+        await e.api('/api/group/local/vote', { method: 'POST', body: { run: runs[name], track: it.track, vote, rt: 800 } });
+        await host.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: gid, vote, reactionMs: 800 } });
+      }
+      await host.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: H, vote: 'NotThis', reactionMs: 800 } });
+    }
+  }
+  assert.equal(n, 12);
+  await host.api(`/api/session/${s.id}/playoff`, { method: 'POST' });
+  const run = await host.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.equal(run.playlist.length, 30);
+  assert.deepEqual(run.names, ['Me', 'Me', 'Maya']);
+  assert.equal(host.store.guests.size, 0, 'guests are gone after the session');
+  assert.ok(!host.store.profiles.some(p => p.guest));
+  assert.deepEqual(host.prefetcher.activeProfiles, [H]);
+  const wire = await host.api(`/api/runs/${run.id}/wire`);
+  const r1 = await m1.api('/api/group/local/finish', { method: 'POST', body: { run: runs.m1, playlist: wire } });
+  assert.equal(r1.playlist.length, 30); assert.deepEqual(r1.names, ['Me', 'Me', 'Maya']);
+  assert.equal(m1.store.runs.length, 2);
+  assert.equal(m1.store.model(p1).seen.size, 22, "the member's own model learned the room's votes");
+  assert.equal(host.store.model(H).seen.size, 12, "the host's model has only the host's votes");
+  await host.store.saveAll();
+  const saved = await host.store.backend.get('profiles');
+  assert.equal(saved.length, 1, 'no guest is saved');
+  // A two-person room keeps the match history with that friend's device.
+  const g = await host.api('/api/group/guest', { method: 'POST', body: { id: 'member-one', name: 'Me', obs: t1.obs } });
+  const d = await host.api('/api/session', { method: 'POST', body: { profileIds: [H, g.id], mood: 'Any', group: true } });
+  for (const it of await host.api(`/api/session/${d.id}/next?count=4`)) for (const pid of [H, g.id])
+    await host.api(`/api/session/${d.id}/vote`, { method: 'POST', body: { key: it.key, profileId: pid, vote: 'Love', reactionMs: 700 } });
+  const dr = await host.api(`/api/session/${d.id}/finish`, { method: 'POST' });
+  assert.ok(dr.match && dr.match.bothLiked === 4);
+  assert.ok(host.store.pairs[[H, g.id].sort().join('|')]?.length === 1);
+});

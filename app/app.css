@@ -262,3 +262,14 @@ body.kid .go .keys{display:none}
 
 /* web 3.0: match card preview */
 .cardImg{display:block;width:min(100%,360px);height:auto;margin:10px 0;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+
+/* web 3.2: rooms */
+.roomOpen{display:block;margin:12px auto 0;color:var(--sun);text-decoration:underline;text-underline-offset:3px}
+.roomCode{font:800 64px/1 var(--poster);letter-spacing:.08em;color:var(--sun);margin:0 0 12px}
+.roomLabel{margin:0}
+input.code{text-transform:uppercase;letter-spacing:.15em;font-weight:700}
+.roomMembers{list-style:none;padding:0;margin:16px 0}
+.roomMembers li{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--stock-2)}
+.roomMembers .st{color:var(--mute);font-size:14px}
+.roomMembers .st.ok{color:var(--sun)}
+.tallyLine{color:var(--mute);margin:6px 0 0}

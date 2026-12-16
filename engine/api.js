@@ -13,6 +13,7 @@ import { exportBackup, importFiles } from './backup.js';
 import { YouTubeExporter, Scope as YouTubeScope } from './youtube.js';
 import { summarize, summaryText, modelVerdict } from './diagnostics.js';
 import { CalibrationService } from './calibration.js';
+import { GroupService, tasteExport, wireTrack } from './group.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
@@ -61,13 +62,15 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   const sessions = new SessionService(store, prefetcher, cache, discovery, new PlaylistBuilder(catalog, store));
   const youtube = new YouTubeExporter(store, fetchFn);
   const calibration = new CalibrationService(store, catalog, cache, prefetcher);
+  const group = new GroupService(store, cache);
+  sessions.onGroupEnd = () => group.endGuests();
   prefetcher.activeProfiles = [store.profiles[0].id];
   store.log('app_start', { app: VERSION, demo, ua: globalThis.navigator?.userAgent, storage: backend.kind });
   if (autostart) prefetcher.start();
 
   const genreNames = async () => new Map((await discovery.genres()).map(g => [g.id, g.name]));
   const findRun = id => { const r = store.runs.find(x => x.id === id); if (!r) throw bad('Run not found', 404); return r; };
-  const names = r => r.profileIds.map(id => store.profiles.find(p => p.id === id)?.name ?? id);
+  const names = r => r.names ?? r.room?.names ?? r.profileIds.map(id => store.profiles.find(p => p.id === id)?.name ?? id);
 
   const runView = r => {
     let match = null;
@@ -85,7 +88,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     ['GET', /^\/api\/state$/, () => {
       const { count, bytes } = cache.stats();
       return {
-        demo, web: true, app: VERSION, local: true, storage: backend.kind, profiles: store.profiles,
+        demo, web: true, app: VERSION, local: true, storage: backend.kind, profiles: store.profiles.filter(p => !p.guest),
         hookFinder: Object.fromEntries(store.profiles.map(p => { const h = store.model(p.id).hook; return [p.id, { weights: h.weights,
           stats: Object.fromEntries(Object.entries(h.stats).map(([k, v]) => [k, { samples: v.samples, positives: v.positives, hooked: v.hooked, score: Math.round(HookTuning.score(v) * 1000) / 1000 }])) }]; })),
         cache: { clips: count, mb: Math.round(bytes / 104857.6) / 10, ready: prefetcher.readyTracks().length, target: prefetcher.target(), status: prefetcher.status, error: prefetcher.lastError ?? catalog.lastWarning },
@@ -118,7 +121,8 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     ['POST', /^\/api\/session$/, b => {
       if (b?.converge) throw bad('Two-phone mode comes back with the relay (stage 3). Use "Two on this device" for now.');
       if (!MOODS.includes(b?.mood ?? 'Any')) throw bad('Unknown mood');
-      const s = sessions.start(b?.profileIds ?? [], b?.mood ?? 'Any', Array.isArray(b?.warm) ? b.warm.filter(w => typeof w?.key === 'string') : null);
+      const s = sessions.start(b?.profileIds ?? [], b?.mood ?? 'Any', Array.isArray(b?.warm) ? b.warm.filter(w => typeof w?.key === 'string') : null, { group: !!b?.group, clean: !!b?.clean });
+      if (s.group) prefetcher.activeProfiles = [...s.profileIds];
       const primary = store.profile(s.profileIds[0]);
       return { id: s.run.id, planned: s.planned, sampleSeconds: primary.settings.sampleSeconds, hookWeights: { ...store.model(primary.id).hook.weights },
         compareHookFinders: primary.settings.compareHookFinders, joinCode: null, warm: s.warm };
@@ -229,6 +233,15 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       prefetcher.kick();
       return r;
     }],
+    // Rooms (web 3.2). Host: guests from members' taste data. Member: its own run, votes and clips.
+    ['POST', /^\/api\/group\/guest$/, b => group.addGuest(b ?? {})],
+    ['POST', /^\/api\/group\/end$/, () => { group.endGuests(); prefetcher.activeProfiles = [store.profiles[0].id]; return null; }],
+    ['GET', /^\/api\/group\/taste\/([^/]+)$/, (_, [id]) => { const p = store.profile(id); return { name: p.name, clean: !!p.settings.cleanOnly, kid: !!p.settings.kid, obs: tasteExport(store, id) }; }],
+    ['POST', /^\/api\/group\/local\/start$/, b => group.start(String(b?.profileId ?? ''), { mood: MOODS.includes(b?.mood) ? b.mood : 'Any', room: typeof b?.room === 'string' ? b.room.slice(0, 6) : null, names: Array.isArray(b?.names) ? b.names : [] })],
+    ['POST', /^\/api\/group\/local\/vote$/, b => group.vote(String(b?.run ?? ''), b?.track, b?.vote, b?.rt)],
+    ['POST', /^\/api\/group\/clip$/, async b => group.clip(b?.track, typeof b?.country === 'string' ? b.country : 'US')],
+    ['POST', /^\/api\/group\/local\/finish$/, async b => { const r = group.finish(String(b?.run ?? ''), b?.playlist, b?.match); await store.saveAll(); return runView(r); }],
+    ['GET', /^\/api\/runs\/([^/]+)\/wire$/, (_, [id]) => { const r = findRun(id); return r.playlist.map(p => ({ track: wireTrack(p.track), score: p.score, why: p.why })); }],
     ['GET', /^\/api\/diagnostics\/summary$/, () => { const d = summarize(store.logs); return { ...d, verdict: modelVerdict(d.model), text: summaryText(d, VERSION) }; }],
     ['GET', /^\/api\/calibration$/, () => calibration.view()],
     ['POST', /^\/api\/calibration\/start$/, () => calibration.start()],
@@ -248,5 +261,5 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   /** Clip bytes for "clip:KEY" URLs (playback and fingerprinting). */
   const clip = key => cache.get(key);
 
-  return { api, clip, store, prefetcher, sessions, catalog, cache, calibration };
+  return { api, clip, store, prefetcher, sessions, catalog, cache, calibration, group };
 }

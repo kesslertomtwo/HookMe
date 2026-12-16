@@ -12,6 +12,15 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-16, web 3.2: rooms, "Friends anywhere" (menu item 11))
+- Setup → **Friends anywhere** → Start a room (6-character code, **Invite friends** = share sheet / copy link `…/HookMe/#room=CODE`) or join by code or link. Up to 5 people, each on their own phone, anywhere. Kid profiles can't join rooms (v1).
+- **Host** (`engine/group.js` `GroupService.addGuest`): each member's taste arrives (`GET /api/group/taste/{profile}` on their phone: newest 300 votes with tracks + fingerprints, ~1 KB per vote) and becomes a guest: profile `guest:<member id>` with `guest: true`, a PreferenceModel rebuilt from those votes, and `store.guestRuns` for the taste GP. Guests are never saved (`saveAll`/`saveProfilesNow` filter them), not listed in `/api/state`, and removed when the session finishes (`sessions.onGroupEnd`). Session: `POST /api/session { group: true, clean }` allows up to 5 listeners; clean lyrics if anyone asks for it; `next()` items carry `track` (wire form). The group rule (mix 0.5) picks; the A/B playoff is skipped in rooms.
+- **Messages** (inside relay `{t:'to'}`): taste → host; host → all: `start`, `preload {track, offset}` (as soon as the host has decoded a sample, so friends' phones fetch it ahead), `play {key, i, offset}`, `tally {key, votes}`, `done {playlist (wire), match, names}`, `resend` (members send their updated taste for the next round). Members → host: `vote {key, vote, rt}` (a clip that failed to load = Skip). Members only obey the host.
+- **Members** (`/api/group/local/start|vote|finish`, `/api/group/clip`): play from their own cache (`cache.ensure`), apply their own votes to their own model, keep the run (`run.room = { code, names, match }`), so rooms teach solo taste too. Results screen on every phone; **Back to the room** for another round.
+- Relay URL: `app/room.js` `RELAY` (live Worker), `?relay=http://127.0.0.1:PORT` for tests. Member id: `localStorage hookme.member`.
+- Tests: port "room: …" (host + 2 member engines, direct messages: nobody hears what they already judged, clean for all, guests vanish and aren't saved, members' models learn, duo-room match history); `tests/ui/room.py` (3 browsers + `relay/dev-server.mjs`: lobby ready states, live tally "2 of 3 liked it", same 30-song playlist on all three, each member's history has the run, round 2 ready). 68/68 node, 14 UI tests clean.
+- **Not yet tried on real phones over the live relay.** First real room is the integration test: watch for the preview fetch time on members' phones (they start downloading when the host decodes a sample, ~1–4 samples ahead).
+
 ## Status (2026-12-15, web 3.1: relay server built; group rule chosen)
 - **Relay** (`relay/`): `RoomCore` (protocol, 5 members, 600 KB frames, rate limit 30/s burst 60, host = first in, reconnect keeps place and role, 2 h expiry) + Worker/Durable Object (`POST /rooms`, `GET /rooms/{code}`, `/rooms/{code}/ws`, origin allow-list) + `dev-server.mjs` (same logic on node + ws). Tests: `cd relay && npm test` (4) and `test/worker.live.mjs` against `wrangler dev` (real workerd; passed). Deploy: `.github/workflows/relay.yml` (tests, then wrangler-action if the two Cloudflare secrets exist; otherwise a notice and no deploy). **Deployed 2026-12-15: https://hookme-relay.kessler-tom-two.workers.dev** (workflow runs `test/worker.live.mjs` against it after each deploy). Setup lessons: the repo uses SHA-256 object IDs, so `actions/checkout` fails ("couldn't find remote ref"); the workflow clones by branch. The first token lacked Workers Scripts edit ("No access to the specified resource"); the workflow's check step prints token status, visible accounts and the workers.dev subdomain without printing secrets. Claude's sandbox can't reach workers.dev: verify through the Action.
 - **Group rule**: `groupJoint` / `championOf` in taste.js, `rank(..., group)` in playlist.js, `settings.groupMix` (default 0.5). Numbers and decision in PLAN.md. Applies to same-device duos now too (sim: duo worst-served member 65 → 72 %, playlist bangers 55 → 60 %). Golden vectors unchanged (λ = 0 path is the old code).
@@ -90,7 +99,8 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 
 ### The 20-item enhancement menu (offered 2026-12-15 ~20:07; recorded here 21:55 because it was missing)
 Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 6 decades (2.9), 7 ten more (2.8), 8 presets (2.9), 17 Wi-Fi only (2.9), 10 preview on results (2.8), 12 share link (2.7), 9 more like this, 13 match card, 15 auto-export, 16 play on YouTube without saving, 18 lock-screen/headset controls, 19 fingerprint check, 20 diagnostics summary (all 3.0). 4 haptics already existed (`buzz`).
-Open: 11 two phones anywhere (relay server done in 3.1; the room UI in the app is next, spec in PLAN.md) · 14 auto-sync between devices (L). Deploying needs the user's Cloudflare account (PLAN.md "What the user needs to do", stage 3).
+11 two phones anywhere: done (relay 3.1, rooms 3.2).
+Open: 14 auto-sync between devices (L): can reuse the relay as a private "sync room" per person carrying the backup format.
 
 ### User's order (2026-12-15 20:28), in this sequence
 **21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
@@ -558,12 +568,13 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 (web 3.1). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
+Updated 2026-12-16 (web 3.2). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
 | Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py incl. profiles.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
 | User's 20-item enhancement menu (2026-12-15 20:07) and his order (see web 2.3 status) | **needed** |
-| relay/ (Worker, Durable Object, dev server, tests), .github/workflows/relay.yml, tests/sim_group.mjs | **needed** |
+| relay/ (Worker, Durable Object, dev server, tests), .github/workflows/relay.yml, tests/sim_group.mjs, engine/group.js, app/room.js, tests/ui/room.py | **needed** |
+| Live relay https://hookme-relay.kessler-tom-two.workers.dev (Cloudflare account kessler.tom.two@gmail.com; GitHub secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) | **needed** (the app's default relay) |
 | lab/: C# reference app + simulator. Several web fixes are not mirrored there (see "Lab divergence" notes in web 1.0–1.3) | **needed** (algorithm reference; no new user features) |
 | User's phone/PC traces and CSV from 2026-12-15 (hookme-trace-…1657.jsonl, …1746.jsonl, HookMe_2026-12-15_1653.csv) | reference only (findings summarised in web 1.1–1.3) |
 | User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people; "not this one" must never mean "genre is good" (blind mode; people are loath to reject genres); preload on page open; nicer design without losing speed; keep improving autonomously | **needed** (recorded in the status sections) |
@@ -572,11 +583,12 @@ Updated 2026-12-15 (web 3.1). **The GitHub repo kesslertomtwo/hookme is the full
 | Other projects (WorkdayEibBuilder, data-conversion business) | not needed |
 
 ### Working rules for this repo
-- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). All UI tests: smoke_web offline update youtube_flow kid_mode profiles undo seeds share presets more_like match_card media_session (each exits non-zero on failure; smoke_web prints `errors: []`). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
+- Gate every push: `node --test tests/engine.test.mjs tests/port.test.mjs tests/sw.test.mjs | grep -q '^# fail 0'` and `python3 tests/ui/smoke_web.py /tmp` (+ offline.py, youtube_flow.py). All UI tests: smoke_web offline update youtube_flow kid_mode profiles undo seeds share presets more_like match_card media_session room (room.py needs `npm install` in relay/) (each exits non-zero on failure; smoke_web prints `errors: []`). Push to `main`; Pages serves https://kesslertomtwo.github.io/HookMe/ (capital H/M).
 - After changing any shipped file: `node tools/build-sw.mjs` (sw.test fails otherwise). Bump `VERSION` in engine/model.js per release.
 - Measure before and after algorithm changes: `node tests/sim_variety.mjs 3 12 2` and `… 3 12 5`; for speed, `tests/ui/first_sample.py` and `tests/bench_next.mjs`.
 
 ### Next candidates (not started)
+0a. **First real room (3.2):** two phones on the live relay; report preview wait times and anything odd.
 0. **User checks on the phone (3.0):** lock-screen/earbud voting with the screen off; "Play on YouTube" link opens the YouTube app; run the Fingerprint check once on Wi-Fi and send the "Copy this summary" text plus the check's line.
 1. **User action:** create the YouTube Web client (YOUTUBE_SETUP.md), then a first real export to verify GIS + API on Android Firefox.
 2. Stage 3 relay + groups: needs the user's Cloudflare account and token. Group algorithm (soft-min vs veto + champions) should be simulated first; the lab simulator is C# and dotnet isn't available in Claude's sandbox, so consider porting Sim.cs to JS.

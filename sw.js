@@ -2,7 +2,7 @@
 // The app shell is precached as one version; the page loads from it (fast, works offline). Music and catalog
 // requests go to the network (they are cross-origin and are not touched). A new deploy installs in the background
 // and takes over at the next reload, never mid-session.
-const VERSION = 'bef3acfb98ac';
+const VERSION = '433d48c86d0d';
 const FILES = [
   "./",
   "app/app.css",
@@ -14,6 +14,7 @@ const FILES = [
   "app/icons/icon-512.png",
   "app/icons/maskable-192.png",
   "app/icons/maskable-512.png",
+  "app/room.js",
   "app/window.js",
   "engine/api.js",
   "engine/backup.js",
@@ -22,6 +23,7 @@ const FILES = [
   "engine/demo.js",
   "engine/diagnostics.js",
   "engine/discovery.js",
+  "engine/group.js",
   "engine/lang.js",
   "engine/model.js",
   "engine/playlist.js",

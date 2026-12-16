@@ -61,9 +61,9 @@ Earlier notes, kept for reference:
    - YouTube through Google Identity Services: the user creates a *Web application* OAuth client, origin `https://kesslertomtwo.github.io`, no secret.
    - Diagnostics zip in the browser (same format, so `lab --diag` reads it). *(Web 3.0: in-app summary + raw .jsonl export; the lab reads the .jsonl.)*
    - Import votes/history from the PC app (export file).
-3. **Relay + groups.** ~~Worker + Durable Object, GitHub Action deploy~~ (web 3.1: `relay/`, tested in node and in workerd via `wrangler dev`; deploys once the secrets exist). ~~Group algorithm~~ (above). **Still to build: the room in the app** (spec below).
+3. **Relay + groups.** ~~Worker + Durable Object, GitHub Action deploy~~ (web 3.1: `relay/`, tested in node and in workerd via `wrangler dev`; deploys once the secrets exist). ~~Group algorithm~~ (above). ~~Room in the app~~ (web 3.2, spec below as built; details in LEDGER).
 
-### Room in the app: spec for the next stretch
+### Room in the app (built in web 3.2)
 - Relay URL: a constant in app.js once deployed (`https://hookme-relay.<subdomain>.workers.dev`), overridable by `?relay=` for tests (`node relay/dev-server.mjs`).
 - Member id: random, per device, `localStorage hookme.member`. Name: the chosen profile's name.
 - Host: Setup → **Friends anywhere** → `POST /rooms` → code + link `https://kesslertomtwo.github.io/HookMe/#room=CODE` (share sheet). Join: open the link or type the code, pick who you are.

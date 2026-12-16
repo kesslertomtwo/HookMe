@@ -4,6 +4,7 @@ import { pick, overlap, GenreWindow, championOf } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
 import { AUDIO_VERSION } from './store.js';
+import { wireTrack } from './group.js';
 
 const uid = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -51,18 +52,21 @@ export class SessionService {
 
   get(id) { const s = this.sessions.get(id); if (!s) throw err('Session not found', 404); return s; }
   models(s) { return s.profileIds.map(id => this.store.model(id)); }
-  settings(s) { return this.store.profile(s.profileIds[0]).settings; }
+  settings(s) { const b = this.store.profile(s.profileIds[0]).settings; return s.clean && !b.cleanOnly ? { ...b, cleanOnly: true } : b; }
 
   /** warm: what peek() returned for the same settings, preloaded by the page; the first next() serves it if still valid. */
-  start(profileIds, mood, warm = null) {
-    if (!Array.isArray(profileIds) || profileIds.length < 1 || profileIds.length > 2) throw err('One or two profiles');
+  /** opts (rooms, web 3.2): { group: true } allows up to 5 listeners (guests included); clean forces clean lyrics. */
+  start(profileIds, mood, warm = null, opts = {}) {
+    if (!Array.isArray(profileIds) || profileIds.length < 1 || profileIds.length > (opts.group ? 5 : 2)) throw err(opts.group ? 'One to five people' : 'One or two profiles');
     if (new Set(profileIds).size !== profileIds.length) throw err('Pick two different people');
     const primary = this.store.profile(profileIds[0]);
     for (const id of profileIds) { const p = this.store.profile(id); this.store.model(id).decay(); p.runs++; }
     this.prefetcher.activeProfiles = [...profileIds];
     const run = { id: uid(12), profileIds: [...profileIds], mood, startedAt: new Date().toISOString(), finishedAt: null,
       votes: [], playlist: [], youTubePlaylistUrl: null, feedback: null };
-    const s = { run, profileIds: [...profileIds], mood, planned: sessionSize(primary.settings, primary.avgDecisionMs), served: [], lost: new Set(), pairs: [], lastPhase: null };
+    const s = { run, profileIds: [...profileIds], mood, planned: sessionSize(primary.settings, primary.avgDecisionMs), served: [], lost: new Set(), pairs: [], lastPhase: null,
+      group: !!opts.group, clean: !!opts.clean };
+    if (s.group) run.names = profileIds.map(id => this.store.profile(id).name);
     this.sessions.set(run.id, s);
     // Preloaded by the page (peek with the same settings): serve them first, if they are still ready and unjudged.
     const ready = new Map(this.prefetcher.readyTracks().map(t => [t.key, t]));
@@ -106,7 +110,7 @@ export class SessionService {
     count = Math.min(count, s.planned - s.served.length);
     if (count <= 0) return [];
     const models = this.models(s), settings = this.settings(s);
-    const poolNow = () => this.prefetcher.readyTracks().filter(t => !s.served.includes(t.key) && !s.lost.has(t.key));
+    const poolNow = () => this.prefetcher.readyTracks().filter(t => !s.served.includes(t.key) && !s.lost.has(t.key) && (!s.clean || t.explicit === false));
     let pool = poolNow();
     if (pool.length < count) {
       // First run (or cache drained): fetch just enough to start, then let the background fill the rest.
@@ -123,7 +127,7 @@ export class SessionService {
         src: t.source, seed: t.seedArtist, lang: language(t), year: t.year, rank: t.rank, fp: t.audio != null && t.audioVersion === AUDIO_VERSION,
         mode: tr.mode, mu: tr.mu, sd: tr.sd, p: tr.p, score: tr.score, capped: tr.capped || undefined, rep: tr.rep || undefined, disliked: tr.disliked, pool: pool.length });
     });
-    return picks.map(t => this.toDto(t, names, crowd.get(t.key)?.offset ?? null));
+    return picks.map(t => ({ ...this.toDto(t, names, crowd.get(t.key)?.offset ?? null), ...(s.group ? { track: wireTrack(t) } : {}) }));
   }
 
   /**
@@ -364,6 +368,7 @@ export class SessionService {
     // Judged once: the clip has done its job, unless it hooked someone and another listener hasn't heard it yet.
     const keep = new Set(this.crowdKeep());
     for (const k of new Set(s.run.votes.map(v => v.trackKey))) if (!keep.has(k)) this.cache.remove(k);
+    if (s.group) { this.onGroupEnd?.(); this.prefetcher.activeProfiles = [s.profileIds[0]]; }
     await st.saveAll();
     this.sessions.delete(id);
     this.prefetcher.kick();

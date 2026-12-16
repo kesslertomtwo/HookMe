@@ -41,6 +41,7 @@
     <div class="go">
       <p id="plan" class="plan"></p>
       <button id="startBtn" class="big">Start listening</button>
+      <button id="roomOpen" class="link roomOpen">Friends anywhere: listen together on different phones</button>
       <p class="keys">H hooked me, ↑ love, → keep, ← not this one, ↓ not this genre, space to replay, Z to undo</p>
     </div>
   </div>
@@ -136,6 +137,29 @@
   </div>
 </section>
 
+<!-- ROOM: friends anywhere (web 3.2) -->
+<section id="room" class="screen" hidden>
+  <div class="stage narrow">
+    <div id="roomStart">
+      <h2>Friends anywhere</h2>
+      <p class="muted">Up to 5 people, each on their own phone, anywhere. Everyone hears the same samples and votes; HookMe looks for music you all like, and makes sure nobody gets left out. You're listening as <b id="roomAs"></b>.</p>
+      <button id="roomCreate" class="big">Start a room</button>
+      <p class="muted">Or join a friend's room:</p>
+      <form id="roomJoinForm" class="row inline"><input id="roomCode" placeholder="Code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" class="code"><button>Join</button></form>
+      <p id="roomMsg" class="muted" aria-live="polite"></p>
+      <button class="link" data-go="setup">Back</button>
+    </div>
+    <div id="roomLobby" hidden>
+      <p class="muted roomLabel">Room code</p><h2 id="roomTitle" class="roomCode"></h2>
+      <div class="actions"><button id="roomShare" class="ghost">Invite friends</button></div>
+      <ol id="roomMembers" class="roomMembers"></ol>
+      <p id="roomStatus" class="muted" aria-live="polite"></p>
+      <button id="roomGo" class="big" hidden disabled>Start listening together</button>
+      <button id="roomLeave" class="link">Leave the room</button>
+    </div>
+  </div>
+</section>
+
 <!-- JOIN (partner's phone) -->
 <section id="join" class="screen" hidden>
   <div class="stage narrow">
@@ -209,6 +233,7 @@
       <button id="shareBtn" class="ghost">Share link</button>
       <button id="moreBtn" class="ghost">10 more songs</button>
       <button id="cardBtn" class="ghost" hidden>Match card</button>
+      <button id="roomBack" class="ghost" hidden>Back to the room</button>
     </div>
   </div>
   <p id="exportMsg" class="note" hidden></p>

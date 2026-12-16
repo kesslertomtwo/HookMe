@@ -71,7 +71,8 @@ export class AppStore {
     s.genres = v.genres ?? [];
     s.logs = v.logs ?? [];
     s.fixes = v.fixes ?? [];
-    s.calibration = v.calibration ?? null;   // fingerprint check result (web 3.0)
+    s.calibration = v.calibration ?? null;
+    s.guests = new Set(); s.guestRuns = new Map();   // room members on the host (web 3.2): never saved   // fingerprint check result (web 3.0)
     s.youtube = v.youtube ?? {};   // { clientId, quota: { day, used } }
     // Clip records whose bytes are gone (storage cleared by the browser) would serve nothing: drop them.
     const have = new Set(await backend.clipKeys());
@@ -116,12 +117,12 @@ export class AppStore {
   /** Writes everything; serialized so two saves never interleave. */
   saveAll() {
     const snapshot = {
-      profiles: this.profiles, tracks: [...this.tracks.values()], clips: [...this.clips.values()], runs: this.runs,
+      profiles: this.profiles.filter(p => !p.guest), tracks: [...this.tracks.values()], clips: [...this.clips.values()], runs: this.runs,
       ytMatches: this.ytMatches, hookMarks: this.hookMarks, pairs: this.pairs, artistContext: this.artistContext,
       audioStats: { version: this.audioStats.version, n: this.audioStats.n, mean: this.audioStats.mean, m2: this.audioStats.m2 },
       audioWeights: this.audioWeights, genres: this.genres, logs: this.logs, fixes: this.fixes, youtube: this.youtube, calibration: this.calibration,
     };
-    const models = [...this.models].map(([id, m]) => [`model-${id}`, m.toJSON()]);
+    const models = [...this.models].filter(([id]) => !this.guests?.has(id)).map(([id, m]) => [`model-${id}`, m.toJSON()]);
     this.saving = this.saving.then(async () => {
       for (const [k, v] of Object.entries(snapshot)) await this.backend.put(k, v);
       for (const [k, v] of models) await this.backend.put(k, v);
@@ -134,7 +135,7 @@ export class AppStore {
    * is written): a setting changed just before closing the app must not be lost. An older full save still queued
    * holds the live objects, so it can't write older settings back.
    */
-  saveProfilesNow() { return this.backend.put('profiles', this.profiles).catch(e => console.error('save failed', e)); }
+  saveProfilesNow() { return this.backend.put('profiles', this.profiles.filter(p => !p.guest)).catch(e => console.error('save failed', e)); }
 
   saveSoon(ms = 1500) {
     clearTimeout(this._timer);
