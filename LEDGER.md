@@ -12,6 +12,12 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.1: loving a genre stocks it)
+User: "set it to Kids and it didn't give me any kids songs". Trace (run 2ap1xvj607an, 01:26Z, app 1.5): loved [95], 115 clips ready, 27 samples, 0 Kids. Loved genres only steered *discovery draws* and the prior, and discovery never runs while the stock is full.
+- `Prefetcher.lovedShort(s)`: loved, non-hated genres with fewer than `LovedMin` = 6 ready clips. The pass now runs even with a full stock when one is short, fetches exactly those genres' charts (`expand({ only, chartsOnly })`), and stocks their songs first. `widenIfNarrow()` also fires mid-session for a short loved genre.
+- Test: stock full of 8 genres, then love Kids → 1 chart fetched (exactly 95), ≥ 6 Kids clips, ≥ 2 Kids samples in the next session's first 12. Fails on the old code; setup is deterministic (clips stocked directly).
+- Same trace: preloaded picks show as `Probe*`; first sample 91 ms (was 8–10 s on 1.0).
+
 ## Status (2026-12-15, web 2.0: "Taste" screen)
 - Nav → **Taste** (`GET /api/taste/{profile}`):
   - "Landing with you": genre belief bars.

@@ -159,11 +159,12 @@ export class Discovery {
 
   /**
    * Adds new, unseen tracks to the store. Returns how many were added.
-   * opts.exclude: genre ids not to draw (already stocked, or turned down); opts.chartsOnly: skip the artist expansion.
+   * opts.exclude: genre ids not to draw (already stocked, or turned down); opts.chartsOnly: skip the artist expansion;
+   * opts.only: fetch exactly these genres' charts (no draw).
    */
   async expand(models, s, opts = {}) {
     const found = [];
-    for (const gid of pickGenres(await this.genres(), models, s, this.rng, opts.exclude ?? null)) {
+    for (const gid of opts.only ?? pickGenres(await this.genres(), models, s, this.rng, opts.exclude ?? null)) {
       try { found.push(...await this.cat.genreChart(gid, 100, s.country)); } catch { /* one bad genre shouldn't stop the pass */ }
     }
     if (opts.chartsOnly) return this.merge(found, models);

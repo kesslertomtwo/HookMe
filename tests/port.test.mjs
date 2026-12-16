@@ -727,3 +727,39 @@ test('taste view: loved and turned-down genres, artists, per-run likes; "another
   assert.ok(!e.store.model(me).sunk(low.id));
   await assert.rejects(e.api(`/api/taste/nobody`), e2 => e2.status === 404);
 });
+
+// ---------- web 2.1: loving a genre stocks it, even when the stock is full ----------
+test('a newly loved genre gets clips at once though the stock is already full (user: "set it to Kids, got no kids songs")', async () => {
+  const { Prefetcher, ClipCache } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const store = await AppStore.open(memoryBackend());
+  store.profiles[0].settings = { ...defaultSettings(), range: 0.65 };
+  const genres = [132, 116, 152, 113, 165, 85, 106, 144, 129, 95].map(id => ({ id, name: 'g' + id }));
+  const charts = [];
+  const cat = {
+    genres: async () => genres,
+    genreChart: async g => { charts.push(g); return Array.from({ length: 40 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })); },
+    relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
+  };
+  const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
+  const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, http, cat, null), null);
+  // Full stock from earlier runs, no Kids (95) in it.
+  for (const g of [132, 116, 152, 113, 165, 85, 106, 144])
+    for (const t of (await cat.genreChart(g)).slice(0, 12)) { store.tracks.set(t.key, t); await pf.cache.ensure(t, 'US'); }
+  const kids = () => pf.readyTracks().filter(t => t.genres.includes(95)).length;
+  assert.ok(pf.readyTracks().length >= pf.target());
+  store.profiles[0].settings.lovedGenres = [95];
+  charts.length = 0;
+  assert.ok(kids() < Prefetcher.LovedMin, "precondition: no kids in the full stock");
+  await pf.runPass(null);
+  assert.ok(kids() >= Prefetcher.LovedMin, `kids clips ready: ${kids()}`);
+  assert.deepEqual(charts, [95], 'fetched exactly the loved genre');
+  // And the next session's samples include it.
+  const { SessionService } = await import('../engine/sessions.js');
+  const { PlaylistBuilder } = await import('../engine/playlist.js');
+  const ss = new SessionService(store, pf, pf.cache, pf.discovery, new PlaylistBuilder(cat, store));
+  const s = ss.start(['me'], 'Any');
+  let got = 0;
+  for (let i = 0; i < 6; i++) got += (await ss.next(s.run.id, 2, new Map())).filter(x => store.tracks.get(x.key).genres.includes(95)).length;
+  assert.ok(got >= 2, `kids samples in the first 12: ${got}`);
+});

@@ -197,11 +197,18 @@ export class Prefetcher {
     return open;
   }
 
-  /** Mid-session: if turned-down genres leave too little to rotate through, stock new genres in the background. */
+  /** Clips a loved genre should always have ready: set a genre to "love" and it plays this run, not "some day". */
+  static LovedMin = 6;
+  lovedShort(s, ready = this.readyTracks()) {
+    const c = genreCounts(ready);
+    return s.lovedGenres.filter(g => !s.hatedGenres.includes(g) && (c.get(g) ?? 0) < Prefetcher.LovedMin);
+  }
+
+  /** Mid-session: if turned-down genres leave too little to rotate through, or a loved genre has run dry, restock in the background. */
   widenIfNarrow() {
     if (this.passing || Date.now() - (this._lastWiden ?? 0) < 20_000) return;
     const { models, s } = this.context();
-    if (this.openGenres(models, s).size >= Prefetcher.genreGoal(s)) return;
+    if (this.openGenres(models, s).size >= Prefetcher.genreGoal(s) && this.lovedShort(s).length === 0) return;
     this._lastWiden = Date.now();
     this.runPass(null).catch(e => { this.lastError = e.message ?? String(e); });
   }
@@ -221,8 +228,11 @@ export class Prefetcher {
     const readyNow = this.readyTracks(), ready = readyNow.length;
     const present = new Set(genreCounts(readyNow).keys()), open = this.openGenres(models, s, readyNow);
     const missing = minReady == null ? Math.max(0, Prefetcher.genreGoal(s) - open.size) : 0;
-    if (ready >= target && missing === 0) { this.status = `ready (${ready} clips)`; return; }
-    const need = Math.max(target - ready, 4 * missing);
+    // Loved genres short of clips (web 2.1: loving Kids did nothing while the stock was full of other genres).
+    const lovedShort = new Set(this.lovedShort(s, readyNow)), lovedNeed = [...lovedShort].reduce((a, g) => a + Prefetcher.LovedMin - (genreCounts(readyNow).get(g) ?? 0), 0);
+    if (ready >= target && missing === 0 && lovedNeed === 0) { this.status = `ready (${ready} clips)`; return; }
+    const need = Math.max(target - ready, 4 * missing, lovedNeed);
+    const lovedTrack = t => t.genres.some(g => lovedShort.has(g));
     const fresh = t => t.genres.length > 0 && t.genres.every(g => !present.has(g) && !disliked.has(g));
     const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s));
     const stockable = list => {   // how many of these fit under the quota
@@ -237,6 +247,12 @@ export class Prefetcher {
     };
     const newGenres = list => new Set(list.filter(fresh).flatMap(t => t.genres)).size;
     let pool = uncached();
+    // A loved genre with too few songs known: fetch exactly its chart first.
+    if (lovedShort.size && pool.filter(lovedTrack).length < lovedNeed * 2) {
+      this.status = 'finding the genres you love';
+      await this.discovery.expand(models, s, { only: [...lovedShort], chartsOnly: true });
+      pool = uncached();
+    }
     for (let i = 0; i < 3 && (stockable(pool) < need * 2 || newGenres(pool) < missing); i++) {
       this.status = 'discovering music';
       // Short of genres: draw only genres not stocked yet and not turned down, charts only (fast).
@@ -253,7 +269,7 @@ export class Prefetcher {
     // Score at most MaxScored candidates (songs from new genres first, the rest a random sample), yielding to the page
     // every 40, so a big catalog never freezes the screen (8,000 candidates took ~0.8 s here, ~4 s on a phone).
     const eligible = pool.filter(t => !t.genres.some(g => s.hatedGenres.includes(g)));
-    const first = missing > 0 ? eligible.filter(fresh) : [], firstSet = new Set(first);
+    const first = eligible.filter(t => lovedTrack(t) || (missing > 0 && fresh(t))), firstSet = new Set(first);
     const rest = eligible.filter(t => !firstSet.has(t));
     for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(this.rng() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
     const candidates = [...first, ...rest].slice(0, Math.max(Prefetcher.MaxScored, first.length));
