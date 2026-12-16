@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '2.4-web';
+export const VERSION = '2.5-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -54,7 +54,7 @@ export function defaultSettings() {
   return {
     sampleSeconds: 4, budgetMinutes: 2.5, playlistLength: 30, adventure: 0.35, popularity: 0.5, range: 0.5,
     blind: false, cleanOnly: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
-    country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250, kid: false,
+    country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250, kid: false, seedArtists: [],
   };
 }
 
@@ -73,6 +73,9 @@ export function cleanSettings(s, knownLangs) {
   s.languages = [...new Set((s.languages ?? []).filter(l => knownLangs.includes(l)))];
   s.algorithm = 'taste';   // the web app ships the taste map only; "classic" stays in the lab
   s.blind = !!s.blind; s.cleanOnly = s.cleanOnly !== false; s.compareHookFinders = !!s.compareHookFinders; s.allowUnknownLanguage = !!s.allowUnknownLanguage;
+  // Quick start (web 2.5): up to 5 artists the listener named, as { id, name } from the artist search.
+  s.seedArtists = (Array.isArray(s.seedArtists) ? s.seedArtists : []).filter(a => a && /^[\w:-]{1,40}$/.test(String(a.id)) && typeof a.name === 'string' && a.name.trim())
+    .map(a => ({ id: String(a.id), name: a.name.trim().slice(0, 80) })).filter((a, i, all) => all.findIndex(b => b.id === a.id) === i).slice(0, 5);
   // Kid mode (web 2.4): clean lyrics, kids' music loved, short runs and playlists. Forced here so every part of the
   // engine sees the same rules; turning kid mode off leaves these values for the grown-up to change.
   s.kid = !!s.kid;

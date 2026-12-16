@@ -28,6 +28,7 @@
   <p id="setupMsg" class="note" hidden></p>
   <div class="who" role="group" aria-label="Who's listening">
     <div id="whoChips" class="whoChips"></div>
+    <p id="seedNudge" class="nudge" hidden>New here? <button class="link" id="seedOpen">Name a few artists you like</button> and the first run starts near them.</p>
     <form id="whoAdd" class="whoAdd" hidden><input id="whoName" placeholder="Name" maxlength="40" autocomplete="off"><label class="kidPick"><input type="checkbox" id="whoKid"> Kid</label><button>Add</button><button type="button" class="link" id="whoCancel">Cancel</button></form>
   </div>
   <div class="hero">
@@ -56,6 +57,13 @@
       <div class="row"><label><input type="checkbox" id="kid"> Kid mode: two big buttons, clean lyrics, kids' music first, runs of 3 minutes or less</label></div>
       <div class="row"><label><input type="checkbox" id="cleanOnly"> Clean lyrics only (skips songs marked explicit, and songs nobody has rated)</label></div>
       <form id="addProfile" class="row inline"><input id="newName" placeholder="Add a person" maxlength="40"><button>Add</button></form>
+    </details>
+
+    <details class="fold" id="seedFold"><summary>Artists you like</summary>
+      <p class="muted">Up to 5. HookMe starts with them and artists like them, then follows your votes.</p>
+      <div id="seedChips" class="chips"></div>
+      <div class="seedSearch"><input id="seedQ" placeholder="Search for an artist" autocomplete="off" spellcheck="false" aria-label="Search for an artist" aria-controls="seedHits">
+        <ul id="seedHits" class="seedHits" hidden></ul></div>
     </details>
 
     <details class="fold"><summary>Steer it</summary>

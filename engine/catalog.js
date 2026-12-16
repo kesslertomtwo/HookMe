@@ -93,6 +93,21 @@ export class DeezerCatalog {
     return (r.data ?? []).filter(e => e.artist).map(e => DeezerCatalog.parseTrack(e, genres, 'playlist:' + playlistId, seed));
   }
 
+  /** Artist search for "name a few artists you like". */
+  async searchArtists(q, limit = 6) {
+    const r = await this.get(`/search/artist?limit=${limit}&q=${encodeURIComponent(q)}`);
+    return (r.data ?? []).map(a => ({ id: idStr(a.id), name: a.name ?? '', fans: a.nb_fan ?? 0, picture: a.picture_small ?? null }));
+  }
+
+  /** An artist's genres, from the album of their top song (Deezer keeps genres on albums, not artists). */
+  async artistGenres(artistId) {
+    const top = await this.get(`/artist/${encodeURIComponent(artistId)}/top?limit=1`), albumId = top.data?.[0]?.album?.id;
+    if (!albumId) return [];
+    const al = await this.get(`/album/${encodeURIComponent(albumId)}`);
+    const g = (al.genres?.data ?? []).map(x => +x.id).filter(x => x > 0);
+    return g.length ? g : al.genre_id > 0 ? [+al.genre_id] : [];
+  }
+
   async findArtistId(name) {
     const r = await this.get(`/search/artist?limit=5&q=${encodeURIComponent(name)}`);
     const list = r.data ?? [], want = norm(name);
@@ -234,6 +249,8 @@ export class RegionalCatalog {
   async relatedArtists(artistId, artistName) { const id = await this.deezerArtist(artistId, artistName); return id ? this.dz.relatedArtists(id) : []; }
   async artistTop(artistId, artistName, limit, genreHint, seed) { const id = await this.deezerArtist(artistId, artistName); return id ? this.dz.artistTop(id, limit, genreHint, seed) : []; }
   async artistPlaylists(artistId, artistName, limit) { const id = await this.deezerArtist(artistId, artistName); return id ? this.dz.artistPlaylists(id, limit) : []; }
+  searchArtists(q, limit) { return this.dz.searchArtists(q, limit); }
+  async artistGenres(artistId, artistName) { const id = await this.deezerArtist(artistId, artistName); return id ? this.dz.artistGenres(id) : []; }
   playlistTracks(id, limit, genres, seed) { return this.dz.playlistTracks(id, limit, genres, seed); }
 
   /**

@@ -12,6 +12,15 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.5: quick start from artists you like; settings saved at once)
+- Setup → **Artists you like** fold (and a "New here? Name a few artists you like" nudge for a listener with no runs and no artists). Search box → `GET /api/artists?q=` (≥ 2 chars) → `catalog.searchArtists` (Deezer `/search/artist`, picture + fans; demo: name match). Up to 5, stored as `settings.seedArtists = [{ id, name }]` (validated, deduped in `cleanSettings`). Chips remove with one tap.
+- `Discovery.seed(s, models)`: per artist, genres from their top song's album (`artistGenres`: Deezer keeps genres on albums), their top 6 + top 3 of 5 related artists (popularity fit). Tagged `source = "seed:<artist id>"` (an existing copy of the song takes the tag too).
+- Prior: `priorFor` lifts seed-tagged songs of a current seed artist by +0.3 (same as a loved genre); `itemOf` carries `seed`.
+- Stock: `Prefetcher.SeedMin` = 12 seed clips kept ready, stocked first. Fetched once per set of names per page load (`_seeded`); if those songs run out (e.g. explicit), the stock stops asking.
+- Measured (demo, 5 runs): songs from the named artist + neighbours in the first 12 samples 0.6 → 3.4. The genre cap keeps the rest varied (deliberate: seeds start the run, votes take over).
+- **Bug found by the UI test:** a setting changed while a big save was running (just after new songs were stocked) was lost on reload: the settings save sat in the queue behind the slow one. `store.saveProfilesNow()` writes profiles at once on every settings PUT and new profile (queued full saves hold live objects, so they can't write older settings back). Adding a person no longer waits on a full save.
+- Tests: port "quick start…"; `tests/ui/seeds.py` (nudge, search, Enter picks, survives reload, remove survives reload). first_sample.py takes the repo root as its argument (`python3 tests/ui/first_sample.py .`): 65/11/11 ms.
+
 ## Status (2026-12-15, web 2.4: kid mode; YouTube quota follows Google's June 2026 rules)
 **Kid mode** (profile setting `kid`; ★ on the chip; "Kid" checkbox when adding a person, or Who's listening → Kid mode):
 - `cleanSettings` forces it: clean only, blind off, Kids (`KIDS_GENRE` = 95) loved and never hated, budget ≤ 3 min, playlist ≤ 20. Turning kid mode off leaves those values for the grown-up to change. Clean/blind checkboxes are disabled while on; the sliders cap at 3 min / 20 songs.
@@ -45,7 +54,7 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
    - **Check Spotify's current developer-mode rules with a web search first** (they tightened in 2025).
    - Write a SPOTIFY_SETUP.md like YOUTUBE_SETUP.md; test with a fake Spotify at the network level, like youtube_flow.py.
 3. ~~Kids mode~~ (done, 2.4).
-4. Quick-start seeds ("name 3 artists you like").
+4. ~~Quick-start seeds~~ (done, 2.5).
 5. Undo last vote.
 6. Share a playlist as a link (state in the URL hash, no server).
 7. Two phones anywhere (relay; needs the user's Cloudflare account).

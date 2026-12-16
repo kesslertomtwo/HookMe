@@ -128,6 +128,13 @@ export class AppStore {
     return this.saving;
   }
 
+  /**
+   * Profiles and settings at once, not queued behind a full save (which can take seconds while a big stock of songs
+   * is written): a setting changed just before closing the app must not be lost. An older full save still queued
+   * holds the live objects, so it can't write older settings back.
+   */
+  saveProfilesNow() { return this.backend.put('profiles', this.profiles).catch(e => console.error('save failed', e)); }
+
   saveSoon(ms = 1500) {
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this.saveAll(), ms);

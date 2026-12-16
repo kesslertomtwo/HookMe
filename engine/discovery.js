@@ -16,7 +16,7 @@ export class TasteService {
     const w = st.audioWeights;
     if (audio && w && w.length === audio.length) audio = audio.map((z, i) => z * w[i]);
     return { key: t.key, audio, genres: t.genres, artistKey: artistKey(t), pop: popularity(t), year: t.year ?? null,
-      lang: language(t), ctx: normalizedCtx(st.artistContext[artistKey(t)]) };
+      lang: language(t), ctx: normalizedCtx(st.artistContext[artistKey(t)]), seed: t.source?.startsWith('seed:') ? t.source.slice(5) : null };
   };
 
   observations(profileId, current = []) {
@@ -195,6 +195,24 @@ export class Discovery {
     return this.merge(found, models);
   }
 
+  /**
+   * Quick start (web 2.5): songs by the artists the listener named, and by their closest neighbours. Tagged
+   * source "seed:<artist id>" so the prior can lift them and the stock can keep some ready. Returns how many were added.
+   */
+  async seed(s, models = []) {
+    const found = [];
+    for (const a of s.seedArtists ?? []) {
+      try {
+        const genres = await this.cat.artistGenres(a.id, a.name);
+        const tag = t => ({ ...t, genres: t.genres.length ? t.genres : [...genres], source: `seed:${a.id}`, seedArtist: a.name });
+        found.push(...(await this.cat.artistTop(a.id, a.name, 6, genres, a.name)).map(tag));
+        for (const rel of byPopularityFit(await this.cat.relatedArtists(a.id, a.name), s).slice(0, 5))
+          found.push(...(await this.cat.artistTop(rel.id, rel.name, 3, genres, a.name)).map(tag));
+      } catch { /* one artist failing shouldn't stop the rest */ }
+    }
+    return this.merge(found, models);
+  }
+
   /** Bridge artists for two listeners: related to both people's favourites, or one's favourite related to the other's. */
   async bridge(a, b) {
     const around = async m => {
@@ -225,7 +243,10 @@ export class Discovery {
     for (const t of found) {
       if (models.some(m => m.seen.has(t.key))) continue;
       const existing = this.store.tracks.get(t.key) ?? this.store.tracks.get(known.get(songId(t)));
-      if (existing) { for (const g of t.genres) if (!existing.genres.includes(g)) existing.genres.push(g); }   // same song from another chart
+      if (existing) {   // same song from another chart
+        for (const g of t.genres) if (!existing.genres.includes(g)) existing.genres.push(g);
+        if (t.source?.startsWith('seed:') && !existing.source?.startsWith('seed:')) existing.source = t.source;
+      }
       else { this.store.tracks.set(t.key, t); known.set(songId(t), t.key); added++; }
     }
     return added;

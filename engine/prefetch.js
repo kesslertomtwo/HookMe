@@ -224,11 +224,21 @@ export class Prefetcher {
     return s.lovedGenres.filter(g => !s.hatedGenres.includes(g) && (c.get(g) ?? 0) < Prefetcher.lovedMin(s, g));
   }
 
+  /** Quick start: songs from the artists the listener named (and their neighbours) to keep ready. */
+  static SeedMin = 12;
+  static seedSig(s) { return (s.seedArtists ?? []).map(a => a.id).join(','); }
+  static seedOf(s) { const ids = new Set((s.seedArtists ?? []).map(a => a.id)); return t => !!t.source?.startsWith('seed:') && ids.has(t.source.slice(5)); }
+  seedShort(s, ready = this.readyTracks()) {
+    if (!s.seedArtists?.length) return 0;
+    const isSeed = Prefetcher.seedOf(s);
+    return Math.max(0, Prefetcher.SeedMin - ready.filter(isSeed).length);
+  }
+
   /** Mid-session: if turned-down genres leave too little to rotate through, or a loved genre has run dry, restock in the background. */
   widenIfNarrow() {
     if (this.passing || Date.now() - (this._lastWiden ?? 0) < 20_000) return;
     const { models, s } = this.context();
-    if (this.openGenres(models, s).size >= Prefetcher.genreGoal(s) && this.lovedShort(s).length === 0) return;
+    if (this.openGenres(models, s).size >= Prefetcher.genreGoal(s) && this.lovedShort(s).length === 0 && (this.seedShort(s) === 0 || this._seeded === Prefetcher.seedSig(s))) return;
     this._lastWiden = Date.now();
     this.runPass(null).catch(e => { this.lastError = e.message ?? String(e); });
   }
@@ -259,9 +269,15 @@ export class Prefetcher {
     const missing = minReady == null ? Math.max(0, Prefetcher.genreGoal(s) - open.size) : 0;
     // Loved genres short of clips (web 2.1: loving Kids did nothing while the stock was full of other genres).
     const lovedShort = new Set(this.lovedShort(s, readyNow)), lovedNeed = [...lovedShort].reduce((a, g) => a + Prefetcher.lovedMin(s, g) - (genreCounts(readyNow).get(g) ?? 0), 0);
-    if (ready >= target && missing === 0 && lovedNeed === 0) { this.status = `ready (${ready} clips)`; return; }
-    const need = Math.max(target - ready, 4 * missing, lovedNeed);
-    const lovedTrack = t => t.genres.some(g => lovedShort.has(g));
+    // Artists the listener named (web 2.5). Fetched once per set of names per page load: if they have few clean songs,
+    // the stock doesn't keep asking.
+    const seedSig = Prefetcher.seedSig(s), seedTrack = Prefetcher.seedOf(s);
+    let seedNeed = this.seedShort(s, readyNow);
+    if (seedNeed > 0 && this._seeded === seedSig)   // already fetched: only what's left of those songs can still help
+      seedNeed = Math.min(seedNeed, [...this.store.tracks.values()].filter(t => seedTrack(t) && !this.store.clips.has(t.key) && wanted(t, models, s, { pendingOk: true })).length);
+    if (ready >= target && missing === 0 && lovedNeed === 0 && seedNeed === 0) { this.status = `ready (${ready} clips)`; return; }
+    const need = Math.max(target - ready, 4 * missing, lovedNeed, seedNeed);
+    const lovedTrack = t => t.genres.some(g => lovedShort.has(g)) || (seedNeed > 0 && seedTrack(t));
     const fresh = t => t.genres.length > 0 && t.genres.every(g => !present.has(g) && !disliked.has(g));
     const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s, { pendingOk: true }));
     const stockable = list => {   // how many of these fit under the quota
@@ -280,6 +296,12 @@ export class Prefetcher {
     if (lovedShort.size && pool.filter(lovedTrack).length < lovedNeed * 2) {
       this.status = 'finding the genres you love';
       await this.discovery.expand(models, s, { only: [...lovedShort], chartsOnly: true });
+      pool = uncached();
+    }
+    if (seedNeed > 0 && this._seeded !== seedSig) {
+      this.status = 'finding the artists you named';
+      this._seeded = seedSig;
+      await this.discovery.seed(s, models);
       pool = uncached();
     }
     for (let i = 0; i < 3 && (stockable(pool) < need * 2 || newGenres(pool) < missing); i++) {

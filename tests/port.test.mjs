@@ -891,3 +891,41 @@ test('kid mode: clean, Kids loved and never hated, short runs, no playoff, deep 
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
   assert.ok(run.playlist.length > 0 && run.playlist.length <= 20);
 });
+
+// ---------- web 2.5: quick start from artists you like ----------
+test('quick start: named artists are searched, fetched with their neighbours, stocked and sampled early', async () => {
+  const { Prefetcher, ClipCache } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const { DemoCatalog, withDemoAudio } = await import('../engine/demo.js');
+  const { priorFor } = await import('../engine/taste.js');
+  const cs = cleanSettings({ seedArtists: [{ id: '129-3', name: 'Jazz Act D' }, { id: '129-3', name: 'dup' }, { id: 'bad id!', name: 'x' }, { id: '1', name: ' ' }] }, ['en']);
+  assert.deepEqual(cs.seedArtists, [{ id: '129-3', name: 'Jazz Act D' }], 'validated and deduped');
+  const pr = priorFor(cs);
+  assert.ok(pr({ genres: [], pop: 0.5, seed: '129-3' }) - pr({ genres: [], pop: 0.5, seed: null }) > 0.29);
+
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const hits = await e.api('/api/artists?q=jazz act');
+  assert.ok(hits.length > 0 && hits.every(h => /Jazz Act/.test(h.name)));
+  assert.deepEqual(await e.api('/api/artists?q=j'), [], 'too short to search');
+
+  const store = await AppStore.open(memoryBackend());
+  store.profiles[0].settings = cleanSettings({ ...defaultSettings(), cleanOnly: false, seedArtists: [{ id: '129-3', name: 'Jazz Act D' }] }, ['en']);
+  const cat = new DemoCatalog();
+  const http = withDemoAudio({ bytes: async () => ({ status: 404 }) });
+  const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, http, cat, null), null);
+  await pf.runPass(null);
+  const seedReady = pf.readyTracks().filter(Prefetcher.seedOf(store.profiles[0].settings));
+  assert.ok(seedReady.length >= 8, `seed clips ready: ${seedReady.length}`);
+  assert.ok(seedReady.some(t => t.artist === 'Jazz Act D') && seedReady.some(t => t.artist !== 'Jazz Act D'), 'the artist and their neighbours');
+  const fetched = pf._seeded;
+  await pf.runPass(null);
+  assert.equal(pf._seeded, fetched, 'not fetched again');
+  const { SessionService } = await import('../engine/sessions.js');
+  const { PlaylistBuilder } = await import('../engine/playlist.js');
+  const ss = new SessionService(store, pf, pf.cache, pf.discovery, new PlaylistBuilder(cat, store));
+  const s = ss.start(['me'], 'Any');
+  const isSeed = Prefetcher.seedOf(store.profiles[0].settings);
+  let got = 0;
+  for (let i = 0; i < 6; i++) got += (await ss.next(s.run.id, 2, new Map())).filter(x => isSeed(store.tracks.get(x.key))).length;
+  assert.ok(got >= 3, `seed samples in the first 12: ${got}`);
+});

@@ -31,6 +31,12 @@ export class DemoCatalog {
     const p = parse(id); if (!p) return [];
     return Array.from({ length: limit }, (_, k) => ({ ...make(p[0], p[1], 100 + k), seedArtist: seed ?? null, source: `artist:${id}` }));
   }
+  async searchArtists(q, limit = 6) {
+    const want = q.trim().toLowerCase();
+    return G.flatMap(g => [...Array(10).keys()].map(n => ({ id: `${g.id}-${n}`, name: artistName(g.id, n), fans: fans(n), picture: null })))
+      .filter(a => want && a.name.toLowerCase().includes(want)).slice(0, limit);
+  }
+  async artistGenres(id) { const p = parse(id); return p ? [p[0]] : []; }
   async explicitOf(t) { return typeof t.explicit === 'boolean' ? t.explicit : null; }
   async refresh(t) { return { ...t, previewUrl: 'demo-audio:' + t.key, isrc: 'DEMO' + String(hash(t.key) % 1e8).padStart(8, '0') }; }
   async searchPlaylists(q) { return [{ id: `${G[hash(q) % G.length].id}-all`, title: q }]; }

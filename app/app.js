@@ -162,8 +162,44 @@ function renderSettings() {
   $('#blind').onchange = () => { settings.blind = $('#blind').checked; saveSoon(); };
   $('#compare').checked = settings.compareHookFinders;
   $('#compare').onchange = () => { settings.compareHookFinders = $('#compare').checked; saveSoon(); };
-  renderGenres(); renderRegion(); planLine();
+  renderGenres(); renderRegion(); renderSeeds(); planLine();
 }
+
+// ---------- quick start: artists you like ----------
+const fansText = n => n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M fans` : n >= 1e3 ? `${Math.round(n / 1e3)}K fans` : n ? `${n} fans` : '';
+function renderSeeds() {
+  const list = settings.seedArtists ?? [];
+  $('#seedChips').innerHTML = list.map(a => `<button class="chip seed" data-id="${esc(a.id)}" aria-label="Remove ${esc(a.name)}">${esc(a.name)} <span aria-hidden="true">×</span></button>`).join('');
+  $('#seedChips').querySelectorAll('.seed').forEach(b => b.onclick = () => { settings.seedArtists = list.filter(a => a.id !== b.dataset.id); renderSeeds(); saveSoon(); });
+  $('#seedQ').disabled = list.length >= 5;
+  $('#seedQ').placeholder = list.length >= 5 ? 'That\'s 5: remove one to add another' : 'Search for an artist';
+  const p = profile(p1());
+  $('#seedNudge').hidden = !p || p.runs > 0 || list.length > 0;
+}
+let seedTimer = 0, seedAsk = 0;
+$('#seedQ').oninput = () => {
+  clearTimeout(seedTimer);
+  const q = $('#seedQ').value.trim();
+  if (q.length < 2) { $('#seedHits').hidden = true; return; }
+  seedTimer = setTimeout(async () => {
+    const ask = ++seedAsk;
+    let hits = [];
+    try { hits = await api(`/api/artists?q=${encodeURIComponent(q)}`); } catch { /* offline: no suggestions */ }
+    if (ask !== seedAsk) return;   // a newer search is on its way
+    const have = new Set((settings.seedArtists ?? []).map(a => a.id));
+    hits = hits.filter(h => !have.has(h.id));
+    $('#seedHits').innerHTML = hits.length ? hits.map(h => `<li><button type="button" data-id="${esc(h.id)}" data-name="${esc(h.name)}">${h.picture ? `<img src="${esc(h.picture)}" alt="" width="32" height="32" loading="lazy">` : '<span class="ph"></span>'}<b>${esc(h.name)}</b><small>${fansText(h.fans)}</small></button></li>`).join('')
+      : '<li class="muted">No artist by that name.</li>';
+    $('#seedHits').hidden = false;
+    $('#seedHits').querySelectorAll('button').forEach(b => b.onclick = () => {
+      settings.seedArtists = [...(settings.seedArtists ?? []), { id: b.dataset.id, name: b.dataset.name }].slice(0, 5);
+      $('#seedQ').value = ''; $('#seedHits').hidden = true;
+      renderSeeds(); saveSoon(); $('#seedQ').focus();
+    });
+  }, 300);
+};
+$('#seedQ').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#seedHits button')?.click(); } if (e.key === 'Escape') $('#seedHits').hidden = true; };
+$('#seedOpen').onclick = () => { $('#seedFold').open = true; $('#seedFold').scrollIntoView({ block: 'start', behavior: 'smooth' }); setTimeout(() => $('#seedQ').focus(), 300); };
 
 const REGIONS = [['US', 'United States'], ['CA', 'Canada'], ['GB', 'United Kingdom'], ['IE', 'Ireland'], ['AU', 'Australia'],
   ['NZ', 'New Zealand'], ['CR', 'Costa Rica'], ['MX', 'Mexico'], ['CO', 'Colombia'], ['AR', 'Argentina'], ['ES', 'Spain'],

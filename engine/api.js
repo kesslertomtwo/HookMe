@@ -96,12 +96,18 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       if (name.length < 1 || name.length > 40) throw bad('Name must be 1–40 characters');
       const p = { id: uid(), name, settings: defaultSettings(), avgDecisionMs: 1500, runs: 0 };
       store.profiles.push(p);
-      await store.saveAll();   // a new person must survive an immediate reload
+      await store.saveProfilesNow();   // a new person must survive an immediate reload (not queued behind a big save)
+      store.saveSoon(300);
       return p;
+    }],
+    ['GET', /^\/api\/artists$/, async (_, __, q) => {
+      const text = String(q?.get?.('q') ?? '').trim().slice(0, 60);
+      return text.length < 2 ? [] : catalog.searchArtists(text, 6);
     }],
     ['PUT', /^\/api\/profiles\/([^/]+)\/settings$/, (b, [id]) => {
       const p = store.profile(id);
       p.settings = cleanSettings(b ?? {}, KNOWN.map(l => l.code));
+      store.saveProfilesNow();
       store.saveSoon(300);
       prefetcher.kick();   // restock: new language/genre rules evict clips that no longer qualify
       return p;
