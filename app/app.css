@@ -168,3 +168,4 @@ input.code{font:900 36px/1 var(--poster);letter-spacing:12px;text-align:center;w
   .tracks li{grid-template-columns:34px minmax(0,1fr)}.tracks li::before{font-size:22px}.tracks .links{grid-column:2;margin-top:4px}
 }
 code{font:600 13px/1.4 ui-monospace,Consolas,monospace;background:var(--stock-2);padding:1px 6px;border-radius:6px;overflow-wrap:anywhere}
+.ytForm{display:flex;flex-direction:column;gap:6px}.ytForm label{font-size:14px;color:var(--mute)}.ytForm .row{margin:0}

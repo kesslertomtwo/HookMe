@@ -14,3 +14,9 @@ test('every file the page loads is in the shell', () => {
   for (const f of files) assert.ok(existsSync(new URL('../' + f, import.meta.url)), f);
   assert.ok(!files.some(f => f.startsWith('lab/') || f.startsWith('tests/') || f.startsWith('probe/')));
 });
+
+test('every shipped script parses as an ES module (a stray quote must not reach the phone)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  for (const f of shellFiles().filter(f => f.endsWith('.js')))
+    execFileSync(process.execPath, ['--input-type=module', '--check'], { input: readFileSync(new URL('../' + f, import.meta.url)) });
+});

@@ -77,6 +77,13 @@
       <div id="genres" class="chips"></div>
     </details>
 
+    <details class="fold" id="ytFold"><summary>YouTube</summary>
+      <p class="muted">To save playlists to your YouTube account, HookMe needs a Google client ID. You create it once, free, in about 10 minutes:
+        <a href="https://github.com/kesslertomtwo/HookMe/blob/main/YOUTUBE_SETUP.md" target="_blank" rel="noopener">step-by-step guide</a>.</p>
+      <form id="ytClientForm" class="row inline"><input id="ytClientId" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false"><button>Save</button></form>
+      <p id="ytClientMsg" class="muted" aria-live="polite"></p>
+    </details>
+
     <details class="fold"><summary>Your data</summary>
       <p class="muted">Your votes, history and taste live in this browser. To use them on another phone or computer, save a backup here and load it there. Loading adds to what's already there.</p>
       <div class="actions"><button id="backupBtn" class="ghost">Save a backup</button><button id="importBtn" class="ghost">Load a backup</button></div>

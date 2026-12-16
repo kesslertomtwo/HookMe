@@ -10,6 +10,7 @@ import { PlaylistBuilder, amazonCsv, amazonSearchUrl, youTubeSearchUrl } from '.
 import { SessionService } from './sessions.js';
 import { DemoCatalog, withDemoAudio } from './demo.js';
 import { exportBackup, importFiles } from './backup.js';
+import { YouTubeExporter, Scope as YouTubeScope } from './youtube.js';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 16).toString(16)).join('');
@@ -44,7 +45,7 @@ export function repair(store) {
   if (changed) store.saveSoon(100);
 }
 
-export async function createEngine({ backend, http, demo = false, autostart = true }) {
+export async function createEngine({ backend, http, demo = false, autostart = true, fetchFn = globalThis.fetch?.bind(globalThis) }) {
   const store = await AppStore.open(backend);
   await store.loadModels();
   for (const p of store.profiles) { p.settings = cleanSettings(p.settings ?? defaultSettings(), KNOWN.map(l => l.code)); p.avgDecisionMs ??= 1500; p.runs ??= 0; }
@@ -56,6 +57,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
   const cache = new ClipCache(store, transport, catalog, demo ? null : new ItunesPreviews(transport));
   const prefetcher = new Prefetcher(store, discovery, cache, signals);
   const sessions = new SessionService(store, prefetcher, cache, discovery, new PlaylistBuilder(catalog, store));
+  const youtube = new YouTubeExporter(store, fetchFn);
   prefetcher.activeProfiles = [store.profiles[0].id];
   store.log('app_start', { app: VERSION, demo, ua: globalThis.navigator?.userAgent, storage: backend.kind });
   if (autostart) prefetcher.start();
@@ -85,7 +87,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
           stats: Object.fromEntries(Object.entries(h.stats).map(([k, v]) => [k, { samples: v.samples, positives: v.positives, hooked: v.hooked, score: Math.round(HookTuning.score(v) * 1000) / 1000 }])) }]; })),
         cache: { clips: count, mb: Math.round(bytes / 104857.6) / 10, ready: prefetcher.readyTracks().length, target: prefetcher.target(), status: prefetcher.status, error: prefetcher.lastError ?? catalog.lastWarning },
         languages: KNOWN, signals: { playlists: signals.enabled, lastfm: false, artists: Object.keys(store.artistContext).length },
-        youtube: { hasClient: false, connected: false, quotaLeft: 0, web: true },
+        youtube: { hasClient: !!youtube.clientId, clientId: youtube.clientId, scope: YouTubeScope, quotaLeft: youtube.quotaLeft(), web: true },
       };
     }],
     ['GET', /^\/api\/genres$/, () => discovery.genres()],
@@ -156,6 +158,15 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
     }],
     ['POST', /^\/api\/runs\/([^/]+)\/feedback$/, (b, [id]) => runView(sessions.feedback(id, b?.tags ?? [], b?.note))],
     ['POST', /^\/api\/clientlog$/, b => { store.log('client', { kind: b?.kind ?? 'error', msg: b?.msg, ms: b?.ms, key: b?.key }); store.saveSoon(); return null; }],
+    ['PUT', /^\/api\/youtube\/client$/, b => { youtube.setClientId(b?.clientId); store.saveSoon(100); return { clientId: youtube.clientId }; }],
+    ['GET', /^\/api\/runs\/([^/]+)\/youtube\/estimate$/, (_, [id]) => ({ cost: youtube.estimate(findRun(id).playlist), left: youtube.quotaLeft() })],
+    ['POST', /^\/api\/runs\/([^/]+)\/youtube$/, async (b, [id]) => {
+      if (typeof b?.token !== 'string' || !b.token) throw bad('Sign in to YouTube first', 401);
+      const run = findRun(id), t = String(b.title ?? '').trim();
+      const title = (t || `HookMe ${new Date(run.startedAt).toLocaleDateString()}`).slice(0, 150);
+      try { return await youtube.export(run, title, b.token); }
+      finally { await store.saveAll(); }   // matches and quota are kept even if it stops halfway
+    }],
     ['GET', /^\/api\/backup$/, async () => {
       await store.saveAll();
       const d = new Date(), pad = n => String(n).padStart(2, '0');

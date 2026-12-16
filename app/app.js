@@ -74,6 +74,7 @@ async function refreshState() {
   const c = state.cache;
   $('#cacheLine').textContent = `${state.demo ? 'DEMO catalog · ' : ''}${c.ready} clips ready (aim ${c.target}) · ${c.status}${c.error ? ' · last error: ' + c.error : ''}`;
   if ($('#p1')?.value) hookLine();
+  if ($('#ytClientId') && document.activeElement !== $('#ytClientId')) $('#ytClientId').value = state.youtube?.clientId ?? '';
 }
 
 function renderProfiles() {
@@ -673,6 +674,7 @@ function renderResult(r) {
       <div class="links"><a href="${esc(t.youtube)}" target="_blank" rel="noopener">YouTube</a><a href="${esc(t.amazon)}" target="_blank" rel="noopener">Amazon</a></div></li>`).join('');
   $('#exportMsg').hidden = true;
   renderFeedback(r);
+  if (state?.youtube?.hasClient) loadGis().catch(() => {});
   if (r.youTubePlaylistUrl) note(`YouTube playlist: <a href="${esc(r.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>`);
 }
 function renderFeedback(r) {
@@ -713,8 +715,63 @@ $('#copyBtn').onclick = async () => {
   }
 };
 
-$('#ytBtn').onclick = () => note('Creating YouTube playlists from the web app is the next step (it needs a one-time Google sign-in setup). ' +
-  'Until then: each song above has a YouTube link, and "Copy as text" pastes into any playlist tool.');
+// ---------- YouTube: Google sign-in in the page (1-hour token), export by the engine ----------
+let gisP = null, ytToken = null;
+function loadGis() {
+  return gisP ??= new Promise((res, rej) => {
+    const sc = Object.assign(document.createElement('script'), { src: 'https://accounts.google.com/gsi/client', async: true });
+    sc.onload = res; sc.onerror = () => { gisP = null; rej(new Error("Couldn't load Google sign-in. Check the connection and try again.")); };
+    document.head.append(sc);
+  });
+}
+function ytSignIn(then) {
+  // Must run straight from the tap, or the browser blocks Google's pop-up: the script is preloaded on the results screen.
+  if (!window.google?.accounts?.oauth2) { loadGis().then(() => note('Google sign-in is ready. Tap the YouTube button again.')).catch(e => note(esc(e.message))); return; }
+  google.accounts.oauth2.initTokenClient({
+    client_id: state.youtube.clientId, scope: state.youtube.scope,
+    callback: r => {
+      if (r.error || !r.access_token) return note(`YouTube sign-in didn't finish (${esc(r.error ?? 'no token')}).`);
+      ytToken = { token: r.access_token, until: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 };
+      then();
+    },
+    error_callback: e => note(e?.type === 'popup_closed' ? "Sign-in window closed. Tap the button again when you're ready." : `Google sign-in failed: ${esc(e?.message ?? e?.type ?? 'unknown')}`),
+  }).requestAccessToken();
+}
+async function ytExportForm() {
+  const est = await api(`/api/runs/${run.id}/youtube/estimate`);
+  const d = new Date(run.startedAt);
+  note(`<form id="ytForm" class="ytForm"><label for="ytTitle">Playlist name</label>
+    <div class="row inline"><input id="ytTitle" maxlength="150" value="${esc(`HookMe ${d.toLocaleDateString()}`)}"><button>Create</button></div>
+    <span class="muted">Private playlist. Uses about ${est.cost.toLocaleString()} of the ${est.left.toLocaleString()} YouTube units left today.</span></form>`);
+  $('#ytTitle').focus();
+  $('#ytForm').onsubmit = async e => {
+    e.preventDefault();
+    const title = $('#ytTitle').value;
+    note('Creating the playlist… about 20 seconds for 30 songs.');
+    $('#ytBtn').disabled = true;
+    try {
+      const res = await api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title, token: ytToken.token } });
+      run.youTubePlaylistUrl = res.playlistUrl;
+      note(`Added ${res.added} songs. <a href="${esc(res.playlistUrl)}" target="_blank" rel="noopener">Open the playlist on YouTube</a>` +
+        (res.notFound.length ? `<br>No official upload found for: ${esc(res.notFound.join('; '))}` : ''));
+    } catch (err) { if (/expired/.test(err.message)) ytToken = null; note(esc(err.message)); }
+    finally { $('#ytBtn').disabled = false; }
+  };
+}
+$('#ytBtn').onclick = () => {
+  if (!state.youtube?.hasClient) { note('Set up YouTube once: <b>New run → YouTube</b> has a 10-minute guide. After that this button makes the playlist.'); return; }
+  if (run.youTubePlaylistUrl) note(`Already on YouTube: <a href="${esc(run.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>. Making another copy:`);
+  if (ytToken && ytToken.until > Date.now()) ytExportForm().catch(e => note(esc(e.message)));
+  else ytSignIn(() => ytExportForm().catch(e => note(esc(e.message))));
+};
+$('#ytClientForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await api('/api/youtube/client', { method: 'PUT', body: { clientId: $('#ytClientId').value } });
+    $('#ytClientMsg').textContent = r.clientId ? 'Saved. Make a playlist, then tap YouTube playlist on the results screen.' : 'Removed.';
+    ytToken = null; await refreshState();
+  } catch (err) { $('#ytClientMsg').textContent = err.message; }
+};
 
 // ---------- history ----------
 async function loadHistory() {

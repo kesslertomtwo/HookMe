@@ -12,6 +12,17 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 1.9: YouTube playlists from the web app)
+- `engine/youtube.js` ports YouTube.cs: `scoreOfficial` / `pickOfficial` (Topic > VEVO > artist channel; covers/karaoke/live/... penalised; HTML entities decoded), quota ledger by Pacific day in `store.youtube.quota`, matches cached in `store.ytMatches`, private playlist, songs with no official upload listed and skipped.
+- Sign-in: Google Identity Services token flow in the page (`initTokenClient`, scope youtube). A 1-hour access token lives in memory only: no client secret, no refresh token, so no 7-day expiry problem. The GIS script loads only on the results screen when a client ID is set, so the pop-up opens straight from the tap.
+- Setup → **YouTube**: paste the client ID (validated: ends in .apps.googleusercontent.com). It travels with backups (with ytMatches).
+- **User action needed:** create a *Web application* OAuth client, origin `https://kesslertomtwo.github.io`, YouTube Data API v3 enabled, self as test user. Guide: `YOUTUBE_SETUP.md` (repo root; the lab's Desktop-client guide stays in lab/).
+- Tests:
+  - node: C# scoring cases, export sequence against a fake API (private, karaoke-only skipped, quota counted, cached matches make a re-export search-free, a 401 reports "sign-in expired" and costs nothing, quota refusal), client ID in backup.
+  - `tests/ui/youtube_flow.py`: real UI with GIS and googleapis faked at the network level; 30 songs added, every call carries the token, no page errors.
+- **Not yet verified against real Google** (sandbox has no network to it). First real export is the integration test; watch for origin_mismatch and the pop-up on Android Firefox.
+- New guard: `tests/sw.test.mjs` parses every shipped script as an ES module. It caught a stray apostrophe and a leftover line from an edit in this change.
+
 ## Status (2026-12-15, web 1.8: move your data between devices; import the PC app's history)
 Each browser keeps its own IndexedDB, so the phone, the PC's Firefox and the PC app were three separate histories.
 - Setup → "Your data": **Save a backup** (`GET /api/backup`: profiles, runs, tracks incl. fingerprints, hook marks, pairs, artist context, hook tuning; no clips, no event log) and **Load a backup** (`POST /api/import`, multiple files).
@@ -448,7 +459,7 @@ Updated 2026-12-15 (stage 1 code complete, web 1.0). **The GitHub repo kesslerto
 - [x] app/ wired to the engine. Manifest + service worker stay in stage 4.
 - [x] **Stage 1 done (2026-12-15, user confirmed on phone):** a full solo run on the user's phone from the Pages URL with live Deezer/Apple (checklist under "web 1.0").
 - Next: stage 2:
-  1. YouTube through GIS (user creates a Web OAuth client)
+  1. ~~YouTube through GIS~~ (code done in web 1.9; the user still has to create the Web OAuth client)
   2. Diagnostics zip/report in the browser
   3. ~~PC export endpoint + import~~ (done in web 1.8: import reads the PC app's files directly; no PC change needed)
 

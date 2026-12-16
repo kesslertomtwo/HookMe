@@ -14,7 +14,8 @@ export function exportBackup(store) {
   return {
     format: FORMAT, version: FORMAT_VERSION, exportedAt: new Date().toISOString(),
     profiles: store.profiles, runs: store.runs, tracks: [...store.tracks.values()], hookMarks: store.hookMarks, pairs: store.pairs,
-    artistContext: store.artistContext, hook: Object.fromEntries(store.profiles.map(p => [p.id, store.model(p.id).hook])),
+    artistContext: store.artistContext, youtube: { clientId: store.youtube?.clientId ?? null }, ytMatches: store.ytMatches,
+    hook: Object.fromEntries(store.profiles.map(p => [p.id, store.model(p.id).hook])),
   };
 }
 
@@ -40,12 +41,15 @@ export function importFiles(store, files) {
     const j = parse(text), base = name.replace(/^.*[\\/]/, '').toLowerCase();
     if (j === undefined) { unknown.push(name); continue; }
     if (j?.format === FORMAT) {
+      if (j.youtube?.clientId && !store.youtube?.clientId) { store.youtube = { ...(store.youtube ?? {}), clientId: j.youtube.clientId }; got.youtubeClient = true; }
+      for (const [k, v] of Object.entries(j.ytMatches ?? {})) if (!(k in store.ytMatches)) store.ytMatches[k] = v;
       for (const k of ['profiles', 'runs', 'tracks']) got[k].push(...(j[k] ?? []));
       for (const k of ['hookMarks', 'pairs', 'artistContext', 'hook']) Object.assign(got[k], j[k] ?? {});
     } else if (base === 'profiles.json' && Array.isArray(j)) got.profiles.push(...j);
     else if (base === 'runs.json' && Array.isArray(j)) got.runs.push(...j);
     else if (base === 'tracks.json' && j && typeof j === 'object') got.tracks.push(...Object.values(j));
     else if (base === 'hook-marks.json') Object.assign(got.hookMarks, j);
+    else if (base === 'yt-matches.json') { for (const [k, v] of Object.entries(j ?? {})) if (!(k in store.ytMatches)) store.ytMatches[k] = v; }
     else if (base === 'pairs.json') Object.assign(got.pairs, j);
     else if (base === 'artist-context.json') Object.assign(got.artistContext, j);
     else if (/^model-.+\.json$/.test(base) && j?.hook) got.hook[base.slice(6, -5)] = j.hook;   // C# model: keep hook tuning; beliefs are rebuilt
@@ -94,7 +98,7 @@ export function importFiles(store, files) {
   }
   const samples = h => Object.values(h?.stats ?? {}).reduce((a, s) => a + (s.samples ?? 0), 0);
   const betterHook = Object.entries(got.hook).some(([id, h]) => samples(h) > samples(store.model(id).hook));
-  if (!added && store.tracks.size === before.tracks && store.profiles.length === before.profiles && !betterHook)
+  if (!added && store.tracks.size === before.tracks && store.profiles.length === before.profiles && !betterHook && !got.youtubeClient)
     throw Object.assign(new Error(unknown.length === files.length ? `Nothing HookMe could use in ${unknown.join(', ')}` : 'Nothing new in these files: this device already has it all'), { status: 400 });
 
   // Rebuild beliefs from all votes (current rules); keep the hook tuning that has seen more samples.

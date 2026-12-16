@@ -611,3 +611,90 @@ test('backup round trip: another device gets the same history and taste', async 
   assert.deepEqual([...b.store.model(me).seen].sort(), [...a.store.model(me).seen].sort());
   for (const g of [132, 152]) assert.ok(Math.abs(b.store.model(me).genreMean(g) - a.store.model(me).genreMean(g)) < 0.05, `genre ${g}`);
 });
+
+// ---------- web 1.9: YouTube export (C# YouTubeTests + the export sequence against a fake API) ----------
+import { scoreOfficial, pickOfficial, pacificDay, DailyQuota } from '../engine/youtube.js';
+
+test('official-source scoring matches the C# rules', () => {
+  const topic = scoreOfficial('Creep', 'Radiohead - Topic', 'Radiohead', 'Creep');
+  const vevo = scoreOfficial('Radiohead - Creep (Official Video)', 'RadioheadVEVO', 'Radiohead', 'Creep');
+  const fan = scoreOfficial('Creep', 'musiclover99', 'Radiohead', 'Creep');
+  const cover = scoreOfficial('Creep (cover)', 'Radiohead - Topic', 'Radiohead', 'Creep');
+  const wrong = scoreOfficial('Karma Police', 'Radiohead - Topic', 'Radiohead', 'Creep');
+  assert.ok(topic > fan && vevo > fan && topic > cover && topic > wrong);
+  assert.ok(scoreOfficial('Staying Alive', 'Bee Gees - Topic', 'Bee Gees', 'Staying Alive') >= 6, "'alive' is not 'live'");
+  assert.ok(scoreOfficial('Song (Live at Wembley)', 'Band - Topic', 'Band', 'Song') < scoreOfficial('Song', 'Band - Topic', 'Band', 'Song'));
+  assert.equal(pickOfficial({ items: [{ id: { videoId: 'fan' }, snippet: { title: 'Creep cover', channelTitle: 'guy' } }, { id: { videoId: 'good' }, snippet: { title: 'Creep', channelTitle: 'Radiohead - Topic' } }] }, 'Radiohead', 'Creep'), 'good');
+  assert.equal(pickOfficial({ items: [{ id: { videoId: 'fan' }, snippet: { title: 'Creep karaoke', channelTitle: 'guy' } }] }, 'Radiohead', 'Creep'), null);
+  assert.equal(pickOfficial({ items: [{ id: { videoId: 'amp' }, snippet: { title: 'Simon &amp; Garfunkel - Mrs. Robinson', channelTitle: 'Simon &amp; Garfunkel - Topic' } }] }, 'Simon & Garfunkel', 'Mrs. Robinson'), 'amp', 'HTML entities decoded');
+  assert.match(pacificDay(new Date('2026-12-16T07:30:00Z')), /^2026-12-15$/, 'Pacific day, not UTC');
+});
+
+function fakeYouTube({ quotaError = false } = {}) {
+  const calls = [];
+  const fetchFn = async (url, opts) => {
+    calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body), auth: opts.headers.Authorization });
+    const u = new URL(url), json = o => ({ ok: true, status: 200, text: async () => JSON.stringify(o) });
+    if (opts.headers.Authorization !== 'Bearer tok') return { ok: false, status: 401, text: async () => '{"error":"invalid_token"}' };
+    if (u.pathname.endsWith('/playlists')) return json({ id: 'PL123' });
+    if (u.pathname.endsWith('/search')) {
+      if (quotaError) return { ok: false, status: 403, text: async () => '{"error":{"errors":[{"reason":"quotaExceeded"}]}}' };
+      const q = u.searchParams.get('q');
+      return json({ items: q.includes('Act C') ? [{ id: { videoId: 'x' }, snippet: { title: 'karaoke version', channelTitle: 'someone' } }]
+        : [{ id: { videoId: 'v-' + q.length }, snippet: { title: q.split(' ').slice(-2).join(' '), channelTitle: q.split(' ').slice(0, -2).join(' ') + ' - Topic' } }] });
+    }
+    if (u.pathname.endsWith('/playlistItems')) return json({ id: 'item' });
+    return { ok: false, status: 404, text: async () => 'nope' };
+  };
+  return { calls, fetchFn };
+}
+
+test('YouTube export: private playlist, official matches, quota counted, matches cached, sign-in expiry reported', async () => {
+  const yt = fakeYouTube();
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await assert.rejects(e.api('/api/youtube/client', { method: 'PUT', body: { clientId: 'not a client id' } }), /client ID/);
+  await e.api('/api/youtube/client', { method: 'PUT', body: { clientId: '123-abc.apps.googleusercontent.com' } });
+  assert.equal((await e.api('/api/state')).youtube.hasClient, true);
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=4`))
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  const est = await e.api(`/api/runs/${run.id}/youtube/estimate`);
+  assert.equal(est.cost, 50 + 30 * 150); assert.equal(est.left, DailyQuota);
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'wrong' } }), /sign-in expired/);
+  const res = await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'My mix', token: 'tok' } });
+  assert.equal(res.playlistUrl, 'https://www.youtube.com/playlist?list=PL123');
+  const create = yt.calls.find(c => c.url.includes('/playlists') && c.body?.snippet?.title === 'My mix');
+  assert.equal(create.body.status.privacyStatus, 'private');
+  const unofficial = run.playlist.filter(p => p.artist.includes('Act C')).length;
+  assert.equal(res.notFound.length, unofficial, 'karaoke-only songs are skipped, not added');
+  assert.equal(res.added, 30 - unofficial);
+  assert.equal(res.quotaUsed, 50 + 30 * 100 + res.added * 50);
+  assert.equal((await e.api('/api/state')).youtube.quotaLeft, DailyQuota - res.quotaUsed, 'a rejected sign-in costs nothing');
+  assert.equal((await e.api(`/api/runs/${run.id}`)).youTubePlaylistUrl, res.playlistUrl);
+  // Again: matches are cached, so only inserts cost quota.
+  assert.equal((await e.api(`/api/runs/${run.id}/youtube/estimate`)).cost, 50 + 30 * 50);
+  const before = yt.calls.filter(c => c.url.includes('/search')).length;
+  await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'Again', token: 'tok' } });
+  assert.equal(yt.calls.filter(c => c.url.includes('/search')).length, before, 'no new searches');
+  // The client ID travels with a backup.
+  const f = await e.api('/api/backup');
+  const other = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  await other.api('/api/import', { method: 'POST', body: { files: [{ name: f.name, text: f.text }] } });
+  assert.equal((await other.api('/api/state')).youtube.clientId, '123-abc.apps.googleusercontent.com');
+});
+
+test('YouTube export refuses when the day\'s quota would not cover it, and says so when Google runs out', async () => {
+  const yt = fakeYouTube({ quotaError: true });
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await e.api('/api/youtube/client', { method: 'PUT', body: { clientId: '1.apps.googleusercontent.com' } });
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=2`))
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /quota used up/);
+  e.store.youtube.quota = { day: pacificDay(), used: 9000 };
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /needs about \d+ YouTube quota units; 1000 left/);
+});
