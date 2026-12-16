@@ -73,7 +73,7 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       if (i >= 0) match = { ...hist[i], previous: i > 0 ? hist[i - 1].compatibility : null, sessions: i + 1, first: hist[0].compatibility };
     }
     return { id: r.id, startedAt: r.startedAt, mood: r.mood, profileIds: r.profileIds, youTubePlaylistUrl: r.youTubePlaylistUrl, votes: r.votes.length,
-      feedback: r.feedback, names: names(r), match,
+      youTubeLeft: r.youTube ? r.playlist.length - r.youTube.added.length : null, feedback: r.feedback, names: names(r), match,
       playlist: r.playlist.map(p => ({ key: p.track.key, title: p.track.title, artist: p.track.artist, album: p.track.album, score: p.score, why: p.why,
         amazon: amazonSearchUrl(p.track), youtube: youTubeSearchUrl(p.track) })) };
   };
@@ -184,12 +184,12 @@ export async function createEngine({ backend, http, demo = false, autostart = tr
       return null;
     }],
     ['PUT', /^\/api\/youtube\/client$/, b => { youtube.setClientId(b?.clientId); store.saveSoon(100); return { clientId: youtube.clientId }; }],
-    ['GET', /^\/api\/runs\/([^/]+)\/youtube\/estimate$/, (_, [id]) => ({ cost: youtube.estimate(findRun(id).playlist), left: youtube.quotaLeft() })],
+    ['GET', /^\/api\/runs\/([^/]+)\/youtube\/estimate$/, (_, [id], q) => youtube.estimate(findRun(id), q?.get?.('fresh') === '1')],
     ['POST', /^\/api\/runs\/([^/]+)\/youtube$/, async (b, [id]) => {
       if (typeof b?.token !== 'string' || !b.token) throw bad('Sign in to YouTube first', 401);
       const run = findRun(id), t = String(b.title ?? '').trim();
       const title = (t || `HookMe ${new Date(run.startedAt).toLocaleDateString()}`).slice(0, 150);
-      try { return await youtube.export(run, title, b.token); }
+      try { return await youtube.export(run, title, b.token, { fresh: !!b.fresh }); }
       finally { await store.saveAll(); }   // matches and quota are kept even if it stops halfway
     }],
     ['GET', /^\/api\/backup$/, async () => {

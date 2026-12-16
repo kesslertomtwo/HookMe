@@ -613,7 +613,7 @@ test('backup round trip: another device gets the same history and taste', async 
 });
 
 // ---------- web 1.9: YouTube export (C# YouTubeTests + the export sequence against a fake API) ----------
-import { scoreOfficial, pickOfficial, pacificDay, DailyQuota } from '../engine/youtube.js';
+import { scoreOfficial, pickOfficial, pacificDay, DailyUnits, DailySearches } from '../engine/youtube.js';
 
 test('official-source scoring matches the C# rules', () => {
   const topic = scoreOfficial('Creep', 'Radiohead - Topic', 'Radiohead', 'Creep');
@@ -661,7 +661,8 @@ test('YouTube export: private playlist, official matches, quota counted, matches
     await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
   const est = await e.api(`/api/runs/${run.id}/youtube/estimate`);
-  assert.equal(est.cost, 50 + 30 * 150); assert.equal(est.left, DailyQuota);
+  assert.deepEqual([est.songs, est.units, est.searches, est.continuing], [30, 50 + 30 * 50, 30, false]);
+  assert.deepEqual(est.left, { units: DailyUnits, searches: DailySearches });
   await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'wrong' } }), /sign-in expired/);
   const res = await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'My mix', token: 'tok' } });
   assert.equal(res.playlistUrl, 'https://www.youtube.com/playlist?list=PL123');
@@ -670,13 +671,16 @@ test('YouTube export: private playlist, official matches, quota counted, matches
   const unofficial = run.playlist.filter(p => p.artist.includes('Act C')).length;
   assert.equal(res.notFound.length, unofficial, 'karaoke-only songs are skipped, not added');
   assert.equal(res.added, 30 - unofficial);
-  assert.equal(res.quotaUsed, 50 + 30 * 100 + res.added * 50);
-  assert.equal((await e.api('/api/state')).youtube.quotaLeft, DailyQuota - res.quotaUsed, 'a rejected sign-in costs nothing');
+  assert.deepEqual(res.quotaUsed, { units: 50 + res.added * 50, searches: 30 }, 'searches have their own bucket (Google, June 2026)');
+  assert.equal(res.remaining, 0);
+  assert.deepEqual((await e.api('/api/state')).youtube.quotaLeft, { units: DailyUnits - res.quotaUsed.units, searches: DailySearches - 30 }, 'a rejected sign-in costs nothing');
   assert.equal((await e.api(`/api/runs/${run.id}`)).youTubePlaylistUrl, res.playlistUrl);
-  // Again: matches are cached, so only inserts cost quota.
-  assert.equal((await e.api(`/api/runs/${run.id}/youtube/estimate`)).cost, 50 + 30 * 50);
+  // Done: nothing left to finish. Another copy: matches are cached, so no searches.
+  assert.equal((await e.api(`/api/runs/${run.id}`)).youTubeLeft, 0);
+  const again = await e.api(`/api/runs/${run.id}/youtube/estimate?fresh=1`);
+  assert.deepEqual([again.units, again.searches], [50 + 30 * 50, 0]);
   const before = yt.calls.filter(c => c.url.includes('/search')).length;
-  await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'Again', token: 'tok' } });
+  await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'Again', token: 'tok', fresh: true } });
   assert.equal(yt.calls.filter(c => c.url.includes('/search')).length, before, 'no new searches');
   // The client ID travels with a backup.
   const f = await e.api('/api/backup');
@@ -685,7 +689,37 @@ test('YouTube export: private playlist, official matches, quota counted, matches
   assert.equal((await other.api('/api/state')).youtube.clientId, '123-abc.apps.googleusercontent.com');
 });
 
-test('YouTube export refuses when the day\'s quota would not cover it, and says so when Google runs out', async () => {
+test('YouTube export: out of searches mid-playlist, stops in order, and finishes the same playlist the next day', async () => {
+  const yt = fakeYouTube();
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await e.api('/api/youtube/client', { method: 'PUT', body: { clientId: '1.apps.googleusercontent.com' } });
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  for (const it of await e.api(`/api/session/${s.id}/next?count=2`))
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  e.store.youtube.quota = { day: pacificDay(), used: 0, searches: 90 };   // 10 lookups left today
+  const r1 = await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } });
+  assert.equal(r1.quotaUsed.searches, 10); assert.equal(r1.remaining, 20);
+  assert.equal((await e.api(`/api/runs/${run.id}`)).youTubeLeft, 20);
+  const firstTen = yt.calls.filter(c => c.url.includes('/search')).map(c => new URL(c.url).searchParams.get('q'));
+  assert.deepEqual(firstTen, run.playlist.slice(0, 10).map(p => `${p.artist} ${p.title}`), 'in playlist order');
+  // Same day: refused with a clear message, nothing created.
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { token: 'tok' } }), /used up.*midnight Pacific/);
+  // Next day: the rest goes into the same playlist, no second playlist.
+  e.store.youtube.quota = { day: '2000-01-01', used: 0, searches: 0 };
+  const r2 = await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { token: 'tok' } });
+  assert.equal(r2.remaining, 0); assert.equal(r2.quotaUsed.searches, 20);
+  assert.equal(yt.calls.filter(c => c.url.endsWith('/playlists?part=snippet,status')).length, 1, 'one playlist');
+  const items = yt.calls.filter(c => c.url.includes('/playlistItems'));
+  assert.ok(items.every(c => c.body.snippet.playlistId === 'PL123'));
+  assert.equal(items.length, r1.added + r2.added);
+  // The progress survives a backup.
+  const f = await e.api('/api/backup');
+  assert.ok(JSON.parse(f.text).runs.find(r => r.id === run.id).youTube.playlistId === 'PL123');
+});
+
+test('YouTube export: Google saying the quota is gone stops cleanly; a deleted playlist is reported', async () => {
   const yt = fakeYouTube({ quotaError: true });
   const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false, fetchFn: yt.fetchFn });
   const me = (await e.api('/api/state')).profiles[0].id;
@@ -694,9 +728,22 @@ test('YouTube export refuses when the day\'s quota would not cover it, and says 
   for (const it of await e.api(`/api/session/${s.id}/next?count=2`))
     await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 900 } });
   const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
-  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /quota used up/);
-  e.store.youtube.quota = { day: pacificDay(), used: 9000 };
-  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /needs about \d+ YouTube quota units; 1000 left/);
+  const r = await e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } });
+  assert.equal(r.added, 0); assert.equal(r.remaining, 30);
+  assert.equal((await e.api('/api/state')).youtube.quotaLeft.searches, 0, "Google's answer wins over our count");
+  e.store.youtube.quota = { day: pacificDay(), used: 9980, searches: 0 };
+  await assert.rejects(e.api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { token: 'tok' } }), /20 units left/);
+  // Deleted on YouTube: the next insert gets a 404.
+  const gone = fakeYouTube();
+  const e2 = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false,
+    fetchFn: async (url, o) => url.includes('/playlistItems') ? { ok: false, status: 404, text: async () => 'playlistNotFound' } : gone.fetchFn(url, o) });
+  const me2 = (await e2.api('/api/state')).profiles[0].id;
+  const s2 = await e2.api('/api/session', { method: 'POST', body: { profileIds: [me2], mood: 'Any' } });
+  for (const it of await e2.api(`/api/session/${s2.id}/next?count=2`))
+    await e2.api(`/api/session/${s2.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me2, vote: 'Love', reactionMs: 900 } });
+  const run2 = await e2.api(`/api/session/${s2.id}/finish`, { method: 'POST' });
+  await assert.rejects(e2.api(`/api/runs/${run2.id}/youtube`, { method: 'POST', body: { title: 'x', token: 'tok' } }), /no longer on YouTube/);
+  assert.equal((await e2.api(`/api/runs/${run2.id}`)).youTubeLeft, null, 'starts over next time');
 });
 
 // ---------- web 2.0: what HookMe has learned ----------
@@ -818,4 +865,29 @@ test('clean only: clips cached before the setting existed are rated, not thrown 
   assert.ok(!store.clips.has('old1') && !store.clips.has('old2'), 'explicit and unratable clips dropped');
   store.profiles[0].settings.cleanOnly = false;
   assert.equal(pf.readyTracks().length, 2, 'turning it off plays everything that is left');
+});
+
+// ---------- web 2.4: kid mode ----------
+test('kid mode: clean, Kids loved and never hated, short runs, no playoff, deep kids stock', async () => {
+  const { KIDS_GENRE } = await import('../engine/model.js');
+  const { Prefetcher } = await import('../engine/prefetch.js');
+  const k = cleanSettings({ kid: true, cleanOnly: false, blind: true, hatedGenres: [KIDS_GENRE, 152], budgetMinutes: 10, playlistLength: 60 }, ['en']);
+  assert.equal(k.cleanOnly, true); assert.equal(k.blind, false);
+  assert.ok(k.lovedGenres.includes(KIDS_GENRE)); assert.deepEqual(k.hatedGenres, [152]);
+  assert.equal(k.budgetMinutes, 3); assert.equal(k.playlistLength, 20);
+  const grown = cleanSettings({ kid: false, cleanOnly: false, budgetMinutes: 10 }, ['en']);
+  assert.equal(grown.cleanOnly, false); assert.equal(grown.budgetMinutes, 10); assert.equal(defaultSettings().kid, false);
+  assert.equal(Prefetcher.lovedMin(k, KIDS_GENRE), Prefetcher.KidsMin);
+  assert.equal(Prefetcher.lovedMin(grown, KIDS_GENRE), Prefetcher.LovedMin);
+
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  const saved = await e.api(`/api/profiles/${me}/settings`, { method: 'PUT', body: { ...defaultSettings(), kid: true, budgetMinutes: 12 } });
+  assert.equal(saved.settings.budgetMinutes, 3, 'the API applies the same rules');
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  const items = await e.api(`/api/session/${s.id}/next?count=4`);
+  for (const it of items) await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 3000 } });
+  assert.deepEqual(await e.api(`/api/session/${s.id}/playoff`, { method: 'POST' }), [], 'no playoff for a kid');
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.ok(run.playlist.length > 0 && run.playlist.length <= 20);
 });

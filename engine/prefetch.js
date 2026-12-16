@@ -1,5 +1,5 @@
 // Clip cache and background stocking: port of ClipCache.cs and Prefetcher.cs. Clip bytes live in IndexedDB.
-import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres, cleanOk } from './model.js';
+import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres, cleanOk, KIDS_GENRE } from './model.js';
 import { joint } from './taste.js';
 import { TasteService } from './discovery.js';
 import { AUDIO_VERSION } from './store.js';
@@ -216,9 +216,12 @@ export class Prefetcher {
 
   /** Clips a loved genre should always have ready: set a genre to "love" and it plays this run, not "some day". */
   static LovedMin = 6;
+  /** Kid mode wants kids' songs for a large share of a run, so it keeps a deeper stock of them. */
+  static KidsMin = 24;
+  static lovedMin(s, g) { return s.kid && g === KIDS_GENRE ? Prefetcher.KidsMin : Prefetcher.LovedMin; }
   lovedShort(s, ready = this.readyTracks()) {
     const c = genreCounts(ready);
-    return s.lovedGenres.filter(g => !s.hatedGenres.includes(g) && (c.get(g) ?? 0) < Prefetcher.LovedMin);
+    return s.lovedGenres.filter(g => !s.hatedGenres.includes(g) && (c.get(g) ?? 0) < Prefetcher.lovedMin(s, g));
   }
 
   /** Mid-session: if turned-down genres leave too little to rotate through, or a loved genre has run dry, restock in the background. */
@@ -255,7 +258,7 @@ export class Prefetcher {
     const present = new Set(genreCounts(readyNow).keys()), open = this.openGenres(models, s, readyNow);
     const missing = minReady == null ? Math.max(0, Prefetcher.genreGoal(s) - open.size) : 0;
     // Loved genres short of clips (web 2.1: loving Kids did nothing while the stock was full of other genres).
-    const lovedShort = new Set(this.lovedShort(s, readyNow)), lovedNeed = [...lovedShort].reduce((a, g) => a + Prefetcher.LovedMin - (genreCounts(readyNow).get(g) ?? 0), 0);
+    const lovedShort = new Set(this.lovedShort(s, readyNow)), lovedNeed = [...lovedShort].reduce((a, g) => a + Prefetcher.lovedMin(s, g) - (genreCounts(readyNow).get(g) ?? 0), 0);
     if (ready >= target && missing === 0 && lovedNeed === 0) { this.status = `ready (${ready} clips)`; return; }
     const need = Math.max(target - ready, 4 * missing, lovedNeed);
     const lovedTrack = t => t.genres.some(g => lovedShort.has(g));

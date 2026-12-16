@@ -45,10 +45,13 @@ To use it on your other device, either paste the same Client ID there, or move e
 - **"YouTube sign-in expired"**: sign-ins last an hour. Tap the button again.
 
 ## Quota, in plain numbers
-- Google gives each project 10,000 units per day, reset at midnight Pacific.
-- Searching for one song costs 100, adding it to a playlist 50, creating the playlist 50.
-- A new 30-song playlist costs about **4,550 units**, so roughly two fresh playlists a day. Songs HookMe has already matched cost only 50, so repeat artists get cheaper.
-- HookMe shows the cost before it starts and refuses an export that wouldn't fit. Each device counts its own use, so if you export from two devices on the same day Google may stop you before HookMe does.
+Google's limits per project (since June 2026), reset at midnight Pacific (2 AM US Central):
+- **100 song lookups (searches) a day.** This is the limit you'll actually hit.
+- 10,000 units a day for everything else: creating a playlist or adding a song costs 50 each, so about 200 songs added a day.
+- A new 30-song playlist uses up to 30 lookups. Songs HookMe has matched before use none, so playlists full of artists you already like are nearly free.
+- When the lookups run out partway, HookMe adds the songs in order up to that point and stops. The button then says **Finish YouTube playlist (N to go)**; tap it the next day and the rest go into the same playlist.
+- Each device counts its own use. If you export from two devices on the same day, Google may stop you before HookMe expects it; HookMe then stops cleanly and lets you finish later.
+- More quota requires a free but slow compliance audit by Google; not worth it for personal use.
 
 ## How it chooses the video
 For each song it searches YouTube's Music category and prefers, in order:

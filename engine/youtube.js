@@ -1,10 +1,13 @@
 // YouTube playlist export: port of YouTube.cs for the browser. Sign-in is Google Identity Services' token flow in the
 // page (app.js), which hands over a 1-hour access token: no client secret, no refresh token is stored here.
-// Quota: search = 100 units, insert = 50, 10,000 a day per Google project, reset at midnight Pacific.
-// Song → video matches are cached in store.ytMatches ("" = searched, nothing official) to save quota.
+// Quota (Google's rules since 1 June 2026): search.list has its own bucket of 100 calls a day; every other call draws on
+// 10,000 units a day (playlist and playlist-item inserts cost 50). Both are per Google project and reset at midnight
+// Pacific. Searches are the scarce one: a fresh 30-song playlist uses 30 of the 100. So song → video matches are cached
+// in store.ytMatches ("" = searched, nothing official), and an export that runs out of searches stops in order and can
+// be finished later into the same playlist (run.youTube = { playlistId, added: [keys] }).
 import { norm } from './model.js';
 
-export const SearchCost = 100, InsertCost = 50, DailyQuota = 10_000;
+export const InsertCost = 50, DailyUnits = 10_000, DailySearches = 100;
 export const Scope = 'https://www.googleapis.com/auth/youtube';
 const API = 'https://www.googleapis.com/youtube/v3/';
 
@@ -54,51 +57,89 @@ export class YouTubeExporter {
     this.store.youtube = { ...(this.store.youtube ?? {}), clientId: id || null };
   }
 
-  quotaLeft() { const q = this.store.youtube?.quota; return !q || q.day !== pacificDay() ? DailyQuota : DailyQuota - q.used; }
-  spend(units) {
+  quota() { const q = this.store.youtube?.quota; return q?.day === pacificDay() ? q : { day: pacificDay(), used: 0, searches: 0 }; }
+  quotaLeft() { const q = this.quota(); return { units: DailyUnits - q.used, searches: DailySearches - (q.searches ?? 0) }; }
+  spend(units, searches = 0) {
     const y = this.store.youtube ??= {};
-    if (y.quota?.day !== pacificDay()) y.quota = { day: pacificDay(), used: 0 };
-    y.quota.used += units;
+    y.quota = this.quota();
+    y.quota.used += units; y.quota.searches = (y.quota.searches ?? 0) + searches;
   }
-  estimate(items) { return InsertCost + items.reduce((a, i) => a + InsertCost + (i.track.key in this.store.ytMatches ? 0 : SearchCost), 0); }
+  /** What exporting (or finishing) this run would take: songs still to add, units and searches. */
+  estimate(run, fresh = false) {
+    const cont = !fresh && run.youTube?.playlistId, done = new Set(cont ? run.youTube.added : []);
+    const todo = run.playlist.filter(i => !done.has(i.track.key));
+    const searches = todo.filter(i => !(i.track.key in this.store.ytMatches)).length;
+    return { songs: todo.length, units: (cont ? 0 : InsertCost) + InsertCost * todo.length, searches, continuing: !!cont, left: this.quotaLeft() };
+  }
 
   async call(method, path, token, body) {
     const r = await this.fetch(API + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
     if (r.status === 401) throw Object.assign(new Error('YouTube sign-in expired. Tap the button again to reconnect.'), { status: 401 });
-    if (!r.ok) throw Object.assign(new Error(text.includes('quotaExceeded') ? 'YouTube daily quota used up; try again after midnight Pacific.' : `YouTube error ${r.status}: ${text.slice(0, 300)}`), { status: 502 });
+    if (r.status === 404) throw Object.assign(new Error(`YouTube error 404: ${text.slice(0, 300)}`), { status: 404 });
+    if (!r.ok) {
+      const quota = /quotaExceeded|rateLimitExceeded|dailyLimitExceeded/.test(text);
+      throw Object.assign(new Error(quota ? "YouTube's daily limit for this app is used up; it resets at midnight Pacific time." : `YouTube error ${r.status}: ${text.slice(0, 300)}`), { status: 502, quota });
+    }
     return text ? JSON.parse(text) : {};
   }
 
-  /** Creates a private playlist with the run's songs. Returns { playlistUrl, added, notFound, quotaUsed }. */
-  async export(run, title, token, onProgress = () => {}) {
-    const items = run.playlist, cost = this.estimate(items);
-    if (cost > this.quotaLeft())
-      throw Object.assign(new Error(`This export needs about ${cost} YouTube quota units; ${this.quotaLeft()} left today (resets midnight Pacific). Try a shorter playlist or tomorrow.`), { status: 400 });
-    let spent = 0;
-    const created = await this.call('POST', 'playlists?part=snippet,status', token, {
-      snippet: { title, description: `Made by HookMe from ${run.votes.length} gut calls on ${run.startedAt.slice(0, 10)}.` },
-      status: { privacyStatus: 'private' },
-    });
-    spent += InsertCost; this.spend(InsertCost);
-    const playlistId = created.id;
+  /**
+   * Adds the run's songs, in order, to a private playlist: a new one, or (unless `fresh`) the one an earlier export
+   * of this run started. Stops at the first song it can't look up because today's searches are gone; the rest can be
+   * added later. Returns { playlistUrl, added, total, remaining, notFound, quotaUsed: { units, searches } }.
+   */
+  async export(run, title, token, { fresh = false, onProgress = () => {} } = {}) {
+    const est = this.estimate(run, fresh), left = this.quotaLeft();
+    if (est.songs === 0) return this.#result(run, 0, [], { units: 0, searches: 0 });
+    const done0 = new Set(est.continuing ? run.youTube.added : []);
+    const firstNeedsSearch = !(run.playlist.find(i => !done0.has(i.track.key)).track.key in this.store.ytMatches);
+    if (left.units < (est.continuing ? 0 : InsertCost) + InsertCost || (firstNeedsSearch && left.searches < 1))
+      throw Object.assign(new Error(`YouTube's daily limit for this app is used up (${Math.max(0, left.searches)} of ${DailySearches} song lookups and ${Math.max(0, left.units).toLocaleString()} units left). It resets at midnight Pacific time.`), { status: 400 });
+    if (!est.continuing) run.youTube = null;   // only now: a refused fresh copy keeps the unfinished one
+    const used = { units: 0, searches: 0 };
+    const spend = (u, q = 0) => { used.units += u; used.searches += q; this.spend(u, q); };
+    if (!run.youTube) {
+      const created = await this.call('POST', 'playlists?part=snippet,status', token, {
+        snippet: { title, description: `Made by HookMe from ${run.votes.length} gut calls on ${run.startedAt.slice(0, 10)}.` },
+        status: { privacyStatus: 'private' },
+      });
+      spend(InsertCost);
+      run.youTube = { playlistId: created.id, added: [] };
+      run.youTubePlaylistUrl = `https://www.youtube.com/playlist?list=${created.id}`;
+    }
+    const done = new Set(run.youTube.added), todo = run.playlist.filter(i => !done.has(i.track.key)), notFound = [];
     let added = 0;
-    const notFound = [];
-    for (const [n, { track: t }] of items.entries()) {
-      onProgress(n, items.length);
+    for (const [n, { track: t }] of todo.entries()) {
+      onProgress(n, todo.length);
       let videoId = this.store.ytMatches[t.key];
       if (videoId == null) {
-        const res = await this.call('GET', `search?part=snippet&type=video&videoCategoryId=10&maxResults=6&q=${encodeURIComponent(`${t.artist} ${t.title}`)}`, token);
-        spent += SearchCost; this.spend(SearchCost);
+        if (this.quotaLeft().searches < 1) break;
+        let res;
+        try { res = await this.call('GET', `search?part=snippet&type=video&videoCategoryId=10&maxResults=6&q=${encodeURIComponent(`${t.artist} ${t.title}`)}`, token); }
+        catch (e) { if (e.quota) { this.spend(0, this.quotaLeft().searches); break; } throw e; }   // Google says the searches are gone: believe it
+        spend(0, 1);
         videoId = pickOfficial(res, t.artist, t.title) ?? '';
         this.store.ytMatches[t.key] = videoId;
       }
-      if (videoId === '') { notFound.push(`${t.artist} – ${t.title}`); continue; }
-      await this.call('POST', 'playlistItems?part=snippet', token, { snippet: { playlistId, resourceId: { kind: 'youtube#video', videoId } } });
-      spent += InsertCost; this.spend(InsertCost);
-      added++;
+      if (videoId !== '') {
+        if (this.quotaLeft().units < InsertCost) break;
+        try { await this.call('POST', 'playlistItems?part=snippet', token, { snippet: { playlistId: run.youTube.playlistId, resourceId: { kind: 'youtube#video', videoId } } }); }
+        catch (e) {
+          if (e.status === 404) { run.youTube = null; run.youTubePlaylistUrl = null; throw Object.assign(new Error('That playlist is no longer on YouTube. Tap the button again to make a new one.'), { status: 404 }); }
+          if (e.quota) { this.spend(this.quotaLeft().units, 0); break; }
+          throw e;
+        }
+        spend(InsertCost);
+        added++;
+      } else notFound.push(`${t.artist} – ${t.title}`);
+      run.youTube.added.push(t.key);   // looked at: added, or no official upload (counted once, not retried)
     }
-    run.youTubePlaylistUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
-    return { playlistUrl: run.youTubePlaylistUrl, added, notFound, quotaUsed: spent };
+    return this.#result(run, added, notFound, used);
+  }
+
+  #result(run, added, notFound, used) {
+    const remaining = run.playlist.length - (run.youTube?.added.length ?? 0);
+    return { playlistUrl: run.youTubePlaylistUrl, added, remaining, notFound, quotaUsed: used, left: this.quotaLeft() };
   }
 }

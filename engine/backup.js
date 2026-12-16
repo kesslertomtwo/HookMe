@@ -28,7 +28,8 @@ function run(r) {
     .map(v => ({ trackKey: v.trackKey, profileId: v.profileId, vote: v.vote, reactionMs: +v.reactionMs || 0, at: v.at ?? r.startedAt, play: v.play ?? null }));
   return { id: r.id, profileIds: r.profileIds, mood: MOODS.includes(r.mood) ? r.mood : 'Any', startedAt: r.startedAt ?? new Date(0).toISOString(),
     finishedAt: r.finishedAt ?? null, votes, playlist: (r.playlist ?? []).filter(i => i?.track?.key).map(i => ({ track: newTrack(i.track), score: +i.score || 0, why: i.why ?? '' })),
-    youTubePlaylistUrl: r.youTubePlaylistUrl ?? null, feedback: r.feedback ?? null };
+    youTubePlaylistUrl: r.youTubePlaylistUrl ?? null, feedback: r.feedback ?? null,
+    youTube: r.youTube?.playlistId ? { playlistId: String(r.youTube.playlistId), added: (r.youTube.added ?? []).filter(k => typeof k === 'string') } : null };
 }
 
 /**

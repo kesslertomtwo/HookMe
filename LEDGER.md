@@ -12,6 +12,22 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.4: kid mode; YouTube quota follows Google's June 2026 rules)
+**Kid mode** (profile setting `kid`; ★ on the chip; "Kid" checkbox when adding a person, or Who's listening → Kid mode):
+- `cleanSettings` forces it: clean only, blind off, Kids (`KIDS_GENRE` = 95) loved and never hated, budget ≤ 3 min, playlist ≤ 20. Turning kid mode off leaves those values for the grown-up to change. Clean/blind checkboxes are disabled while on; the sliders cap at 3 min / 20 songs.
+- Stock keeps `Prefetcher.KidsMin` = 24 Kids clips (other loved genres keep 6), so kids' songs fill a good share of a run (genre cap still mixes in other clean music).
+- Play screen (solo, same device only): two huge buttons, 👍 Yes! = Love, 👎 No = NotThis. No Hooked, no Keep, no genre veto. Swipes and circle taps are ignored; arrow keys map to Love/NotThis. Samples wait 8 s past the clip (not 3) before counting as skip.
+- No playoff (engine returns no pairs); the playlist extras are still gathered.
+- Tests: port "kid mode…" (settings rules, API clamps, no playoff, ≤ 20 songs); `tests/ui/kid_mode.py` (add kid → two buttons → ArrowDown counts as No → no playoff → playlist ≤ 20).
+
+**YouTube quota** (checked against Google's docs 2026-12-15): since 1 June 2026 `search.list` has its own bucket of **100 calls/day** (1 each); other calls draw on 10,000 units (playlist/playlistItem insert = 50). The old code charged 100 units per search against 10,000, so it neither showed nor enforced the real limit (30 searches per fresh 30-song playlist → ~3 fresh playlists/day, not 2).
+- `quotaLeft()` → `{ units, searches }`; ledger `store.youtube.quota = { day, used, searches }`.
+- `estimate(run, fresh)` → `{ songs, units, searches, continuing, left }`.
+- Export adds songs in playlist order and stops at the first song it can't look up (searches gone, or Google answers quotaExceeded: then our count is set to 0 left). Progress is in `run.youTube = { playlistId, added: [keys] }` (also in backups); `runView.youTubeLeft`. The results button becomes **Finish YouTube playlist (N to go)** and continues the same playlist; refused the same day with the local reset time ("after 2:00 AM"). A deleted playlist (404 on insert) clears the progress and says so.
+- YOUTUBE_SETUP.md quota section rewritten.
+- Still not verified against real Google (user hasn't set up the client ID yet).
+- Tests 56/56 node + smoke, offline, youtube_flow, kid_mode, profiles.
+
 ## Status (2026-12-15, web 2.3: profiles on the setup screen)
 User: "there doesn't appear to be any profile support (the only option is 'Me')". Profiles existed (per-person settings, taste model, history), but adding one was hidden in the closed "Who's listening" fold.
 - Setup now opens with a row of name chips: tap to switch, "+ Add" for an inline name field. The chosen listener is remembered per device (localStorage `hookme.listener`), and the Taste screen follows it.
@@ -19,15 +35,16 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 - `tests/ui/profiles.py`: add Maya → reload keeps Maya selected → a run trains Maya only ("Me" still empty).
 
 ### User's order (2026-12-15 20:28), in this sequence
+**21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
 1. ~~Profiles~~ (done, 2.3).
-2. **Spotify export (next).**
+2. ~~Spotify export~~ (dropped).
    - Plan: Authorization Code + PKCE in the page (no secret), redirect URI `https://kesslertomtwo.github.io/HookMe/`, scope `playlist-modify-private`.
    - Match by `isrc:` search first (exact), then artist + track.
    - Create a private playlist, add 100 URIs per call.
    - User creates a Spotify developer app and adds himself (and family) under User Management, since dev-mode apps are allowlist-only.
    - **Check Spotify's current developer-mode rules with a web search first** (they tightened in 2025).
    - Write a SPOTIFY_SETUP.md like YOUTUBE_SETUP.md; test with a fake Spotify at the network level, like youtube_flow.py.
-3. Kids mode: full-screen big buttons, clean + Kids forced, short runs.
+3. ~~Kids mode~~ (done, 2.4).
 4. Quick-start seeds ("name 3 artists you like").
 5. Undo last vote.
 6. Share a playlist as a link (state in the URL hash, no server).

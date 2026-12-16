@@ -216,7 +216,8 @@ export class SessionService {
     for (const v of s.run.votes) if (isPositive(v.vote) && !seen.has(v.trackKey)) { seen.add(v.trackKey); const t = this.store.tracks.get(v.trackKey); if (t) liked.push(t); }
     // Sampling is over: start fetching the playlist's extra songs now, while the listener does the playoff.
     s.gathering ??= this.builder.gather(s.run, this.models(s), this.settings(s));
-    const pairs = PlaylistBuilder.playoffPairs(liked, this.models(s), s.mood, this.settings(s));
+    // Kid mode skips the playoff: short runs, and "A or B" is hard for a small child to follow.
+    const pairs = this.settings(s).kid ? [] : PlaylistBuilder.playoffPairs(liked, this.models(s), s.mood, this.settings(s));
     s.pairs = pairs.map(([a, b]) => [a.key, b.key]);
     return pairs;
   }

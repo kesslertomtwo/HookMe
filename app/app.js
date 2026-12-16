@@ -93,7 +93,7 @@ function renderProfiles() {
   renderWho();
 }
 function renderWho() {
-  $('#whoChips').innerHTML = state.profiles.map(p => `<button class="whoChip" data-id="${esc(p.id)}" aria-pressed="${p.id === p1()}">${esc(p.name)}</button>`).join('')
+  $('#whoChips').innerHTML = state.profiles.map(p => `<button class="whoChip${p.settings.kid ? ' kid' : ''}" data-id="${esc(p.id)}" aria-pressed="${p.id === p1()}">${esc(p.name)}</button>`).join('')
     + '<button class="whoChip add" id="whoNew" aria-label="Add a person">+ Add</button>';
   $('#whoChips').querySelectorAll('.whoChip[data-id]').forEach(b => b.onclick = () => {
     if (b.dataset.id === p1()) return;
@@ -107,9 +107,10 @@ $('#whoAdd').onsubmit = async e => {
   const name = $('#whoName').value.trim();
   if (!name) return;
   try {
-    const p = await api('/api/profiles', { method: 'POST', body: { name } });
+    let p = await api('/api/profiles', { method: 'POST', body: { name } });
+    if ($('#whoKid').checked) p = { ...p, ...await api(`/api/profiles/${encodeURIComponent(p.id)}/settings`, { method: 'PUT', body: { ...p.settings, kid: true } }) };
     state.profiles.push(p);
-    $('#whoName').value = ''; $('#whoAdd').hidden = true; $('#whoChips').hidden = false;
+    $('#whoName').value = ''; $('#whoKid').checked = false; $('#whoAdd').hidden = true; $('#whoChips').hidden = false;
     renderProfiles(); $('#p1').value = p.id; $('#p1').onchange();
   } catch (err) { alertBox(err.message); }
 };
@@ -131,9 +132,9 @@ function renderSettings() {
       <input type="range" min="0" max="1" step="0.05" id="s-${k}" value="${settings[k]}" aria-label="${help}">
       <div class="ends"><span>${lo}</span><span>${hi}</span></div></div>`).join('');
   $('#timing').innerHTML = [
-    ['budgetMinutes', 'Listening time', 1, 15, 0.5, v => `${v} min`],
+    ['budgetMinutes', 'Listening time', 1, settings.kid ? 3 : 15, 0.5, v => `${v} min`],
     ['sampleSeconds', 'Sample length', 2, 8, 0.5, v => `${v} s`],
-    ['playlistLength', 'Playlist length', 10, 80, 5, v => `${v} songs`],
+    ['playlistLength', 'Playlist length', 10, settings.kid ? 20 : 80, 5, v => `${v} songs`],
   ].map(([k, label, min, max, step, fmt]) => `
     <div class="slider"><div class="name">${label}: <span id="v-${k}">${fmt(settings[k])}</span></div>
       <input type="range" min="${min}" max="${max}" step="${step}" id="s-${k}" value="${settings[k]}" aria-label="${label}"></div>`).join('');
@@ -144,6 +145,17 @@ function renderSettings() {
     if (fmts[k]) $(`#v-${k}`).textContent = fmts[k](r.value);
     planLine(); saveSoon();
   });
+  $('#kid').checked = settings.kid;
+  $('#kid').onchange = async () => {
+    clearTimeout(saveTimer);
+    try {
+      const p = await api(`/api/profiles/${encodeURIComponent(p1())}/settings`, { method: 'PUT', body: { ...settings, kid: $('#kid').checked } });
+      Object.assign(profile(p1()), p);
+      settings = structuredClone(p.settings); renderSettings(); renderWho(); warmSoon(100);
+    } catch (err) { alertBox(err.message); }
+  };
+  document.body.classList.toggle('kid', settings.kid);
+  $('#cleanOnly').disabled = $('#blind').disabled = settings.kid;
   $('#cleanOnly').checked = settings.cleanOnly;
   $('#cleanOnly').onchange = () => { settings.cleanOnly = $('#cleanOnly').checked; saveSoon(); };
   $('#blind').checked = settings.blind;
@@ -377,7 +389,7 @@ $('#startBtn').onclick = async () => {
     warm = null;
     const s = await api('/api/session', { method: 'POST', body: { profileIds: players(), mood, converge,
       warm: w?.items.map(i => ({ key: i.key, trace: i.trace })) } });
-    session = { ...s, players: players(), converge };
+    session = { ...s, players: players(), converge, kid: settings.kid && players().length === 1 && !converge };
     queue = []; done = 0; finishing = false;
     // Preloaded samples the engine accepted go first (a clip that failed to decode frees its slot, as usual).
     for (const [i, it] of (w?.items ?? []).entries()) {
@@ -397,6 +409,14 @@ $('#startBtn').onclick = async () => {
 };
 
 function renderVoteRows() {
+  $('#play').classList.toggle('kidRun', !!session.kid);
+  if (session.kid) {   // two huge buttons; no keys, no genre veto, no double-tap
+    $('#voteRows').innerHTML = `<div class="votes kidVotes" data-p="0">
+      <button data-v="Love" class="kidYes"><span class="kidIcon" aria-hidden="true">👍</span>Yes!</button>
+      <button data-v="NotThis" class="kidNo"><span class="kidIcon" aria-hidden="true">👎</span>No</button></div>`;
+    $('#voteRows').querySelectorAll('button').forEach(b => b.onclick = e => castVote(0, b.dataset.v, false, e.timeStamp));
+    return;
+  }
   const local = session.converge ? session.players.slice(0, 1) : session.players;   // the partner votes on their own phone
   $('#voteRows').innerHTML = local.map((pid, i) => `
     <div class="votes" data-p="${i}">
@@ -462,7 +482,7 @@ async function judge(sample) {
   const decided = new Promise(res => pending = { sample, started: performance.now(), votes: new Map(), resolve: res, replays: 0 });
   play(sample);
   if (session.converge) api(`/api/session/${session.id}/now`, { method: 'POST', body: { key: sample.key, offset: sample.offset } }).catch(() => {});
-  const timeout = new Promise(res => setTimeout(res, (settings.sampleSeconds + (session.converge ? 4 : 3)) * 1000));
+  const timeout = new Promise(res => setTimeout(res, (settings.sampleSeconds + (session.kid ? 8 : session.converge ? 4 : 3)) * 1000));   // small children take their time
   await Promise.race([decided, timeout, new Promise(res => finishWaiter = res)]);
   stop();
   // Anyone who didn't vote in time counts as a skip (no signal).
@@ -480,7 +500,9 @@ const revealHtml = s => `<b>${esc(s.title)}</b>${esc(s.artist)}${s.genres.length
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) return;
   if (!$('#play').hidden && pending) {
-    const k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
+    let k = KEYMAP[e.key] ?? KEYMAP[e.key.toLowerCase()];
+    if (session.kid) k = k && k[0] === 0 ? [0, k[1] === 'Love' || k[1] === 'Keep' ? 'Love' : k[1] === 'Hooked' ? null : 'NotThis'] : null;
+    if (k && !k[1]) k = null;
     if (k && !(session.converge && k[0] > 0)) { e.preventDefault(); castVote(k[0], k[1], false, e.timeStamp); }
     else if (e.key === ' ') { e.preventDefault(); replay(); }
     else if (e.key === 'Enter' || e.key === 'Escape') session.players.forEach((_, i) => castVote(i, 'Skip'));
@@ -509,7 +531,7 @@ const SWIPE_VOTE = { up: 'Love', right: 'Keep', left: 'NotThis', down: 'KillGenr
 // On the circle: double-tap = hooked me, press and hold = replay.
 let lastTap = 0;
 onSwipe($('#play'), (dir, target, at) => {
-  if (!pending) return;
+  if (!pending || session.kid) return;   // a small child's taps and smears shouldn't count as votes
   if (dir === 'hold') { if (target.closest('#pulse')) replay(); return; }
   if (dir === 'tap') {
     if (!target.closest('#pulse')) return;
@@ -709,7 +731,9 @@ function renderResult(r) {
   $('#exportMsg').hidden = true;
   renderFeedback(r);
   if (state?.youtube?.hasClient) loadGis().catch(() => {});
-  if (r.youTubePlaylistUrl) note(`YouTube playlist: <a href="${esc(r.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>`);
+  if (r.youTubePlaylistUrl) note(`YouTube playlist: <a href="${esc(r.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>` +
+    (r.youTubeLeft > 0 ? `. ${r.youTubeLeft} songs still to add.` : ''));
+  ytButtonLabel();
 }
 function renderFeedback(r) {
   const picked = new Set(r.feedback?.tags ?? []);
@@ -771,30 +795,47 @@ function ytSignIn(then) {
     error_callback: e => note(e?.type === 'popup_closed' ? "Sign-in window closed. Tap the button again when you're ready." : `Google sign-in failed: ${esc(e?.message ?? e?.type ?? 'unknown')}`),
   }).requestAccessToken();
 }
+// YouTube's quota resets at midnight Pacific; say when that is here.
+function ytReset() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' })
+    .formatToParts(new Date()).map(x => [x.type, +x.value]));
+  const ms = ((24 - p.hour) * 3600 - p.minute * 60 - p.second) * 1000;
+  return new Date(Date.now() + ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+const ytLimitText = (est) => est.searches > est.left.searches
+  ? ` YouTube lets this app look up ${est.left.searches > 0 ? `only ${est.left.searches} more songs` : 'no more songs'} today (100 a day), so some songs will wait: tap the button again after ${ytReset()} to finish this same playlist.`
+  : '';
+function ytButtonLabel() { $('#ytBtn').textContent = run?.youTubeLeft > 0 ? `Finish YouTube playlist (${run.youTubeLeft} to go)` : 'YouTube playlist'; }
+async function ytRun(body) {
+  note(body.fresh || !run.youTubeLeft ? 'Creating the playlist… about 20 seconds for 30 songs.' : 'Adding the rest of the songs…');
+  $('#ytBtn').disabled = true;
+  try {
+    const res = await api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { ...body, token: ytToken.token } });
+    run.youTubePlaylistUrl = res.playlistUrl; run.youTubeLeft = res.remaining;
+    note(`Added ${res.added} song${res.added === 1 ? '' : 's'}. <a href="${esc(res.playlistUrl)}" target="_blank" rel="noopener">Open the playlist on YouTube</a>` +
+      (res.remaining ? `<br>${res.remaining} still to add: YouTube's 100 song lookups for today are used up. Tap <b>Finish YouTube playlist</b> after ${ytReset()} to add them to the same playlist.` : '') +
+      (res.notFound.length ? `<br>No official upload found for: ${esc(res.notFound.join('; '))}` : ''));
+  } catch (err) { if (/expired/.test(err.message)) ytToken = null; if (/no longer on YouTube/.test(err.message)) { run.youTubeLeft = null; run.youTubePlaylistUrl = null; } note(esc(err.message)); }
+  finally { $('#ytBtn').disabled = false; ytButtonLabel(); }
+}
 async function ytExportForm() {
-  const est = await api(`/api/runs/${run.id}/youtube/estimate`);
+  const fresh = !!run.youTubePlaylistUrl && !(run.youTubeLeft > 0);
+  if (!fresh && run.youTubeLeft > 0) {   // finishing a playlist an earlier export started: no new name needed
+    const est = await api(`/api/runs/${run.id}/youtube/estimate`);
+    if (est.searches > 0 && est.left.searches < 1) { note(`YouTube's song lookups for today are used up. Tap again after ${ytReset()} to finish the playlist.`); return; }
+    return ytRun({});
+  }
+  const est = await api(`/api/runs/${run.id}/youtube/estimate${fresh ? '?fresh=1' : ''}`);
   const d = new Date(run.startedAt);
-  note(`<form id="ytForm" class="ytForm"><label for="ytTitle">Playlist name</label>
+  note(`${fresh ? `Already on YouTube: <a href="${esc(run.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>. Or make another copy:` : ''}
+    <form id="ytForm" class="ytForm"><label for="ytTitle">Playlist name</label>
     <div class="row inline"><input id="ytTitle" maxlength="150" value="${esc(`HookMe ${d.toLocaleDateString()}`)}"><button>Create</button></div>
-    <span class="muted">Private playlist. Uses about ${est.cost.toLocaleString()} of the ${est.left.toLocaleString()} YouTube units left today.</span></form>`);
+    <span class="muted">Private playlist. ${est.searches ? `Looks up ${est.searches} song${est.searches === 1 ? '' : 's'} on YouTube; the rest are known from earlier playlists.` : 'Every song is known from earlier playlists.'}${ytLimitText(est)}</span></form>`);
   $('#ytTitle').focus();
-  $('#ytForm').onsubmit = async e => {
-    e.preventDefault();
-    const title = $('#ytTitle').value;
-    note('Creating the playlist… about 20 seconds for 30 songs.');
-    $('#ytBtn').disabled = true;
-    try {
-      const res = await api(`/api/runs/${run.id}/youtube`, { method: 'POST', body: { title, token: ytToken.token } });
-      run.youTubePlaylistUrl = res.playlistUrl;
-      note(`Added ${res.added} songs. <a href="${esc(res.playlistUrl)}" target="_blank" rel="noopener">Open the playlist on YouTube</a>` +
-        (res.notFound.length ? `<br>No official upload found for: ${esc(res.notFound.join('; '))}` : ''));
-    } catch (err) { if (/expired/.test(err.message)) ytToken = null; note(esc(err.message)); }
-    finally { $('#ytBtn').disabled = false; }
-  };
+  $('#ytForm').onsubmit = e => { e.preventDefault(); ytRun({ title: $('#ytTitle').value, fresh }); };
 }
 $('#ytBtn').onclick = () => {
   if (!state.youtube?.hasClient) { note('Set up YouTube once: <b>New run → YouTube</b> has a 10-minute guide. After that this button makes the playlist.'); return; }
-  if (run.youTubePlaylistUrl) note(`Already on YouTube: <a href="${esc(run.youTubePlaylistUrl)}" target="_blank" rel="noopener">open it</a>. Making another copy:`);
   if (ytToken && ytToken.until > Date.now()) ytExportForm().catch(e => note(esc(e.message)));
   else ytSignIn(() => ytExportForm().catch(e => note(esc(e.message))));
 };
