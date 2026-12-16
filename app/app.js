@@ -117,6 +117,8 @@ function renderSettings() {
     if (fmts[k]) $(`#v-${k}`).textContent = fmts[k](r.value);
     planLine(); saveSoon();
   });
+  $('#cleanOnly').checked = settings.cleanOnly;
+  $('#cleanOnly').onchange = () => { settings.cleanOnly = $('#cleanOnly').checked; saveSoon(); };
   $('#blind').checked = settings.blind;
   $('#blind').onchange = () => { settings.blind = $('#blind').checked; saveSoon(); };
   $('#compare').checked = settings.compareHookFinders;

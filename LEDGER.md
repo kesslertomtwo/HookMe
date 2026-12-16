@@ -12,6 +12,17 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 2.2: "Clean lyrics only", on by default; blind off by default)
+The user's 4-year-old daughter made the calls in a run and enjoyed it. A playlist had earlier included "Smack My Bitch Up" via "More from The Prodigy".
+- Tracks carry `explicit` (true/false/null) + `explicitChecked`. Deezer: `explicit_lyrics` from every listing and /track. Apple's legacy RSS has no flag, so `RegionalCatalog.explicitOf` looks the song up on Deezer search, then iTunes Search (`trackExplicitness`).
+- `cleanOnly` (default **true**; old profiles get it on via cleanSettings) → `cleanOk(t, s)`: only songs *known* clean. Unknown counts as not clean, because a child may be choosing.
+- Enforced in `wanted` (samples, stock, warm-up), stocking (each unrated pick is rated before download; explicit/unknown skipped) and the playlist pool.
+- Clips cached before 2.2 aren't thrown away: each pass rates up to 60 unrated cached clips (3 at a time), keeps the clean ones and drops the rest. Until rated they aren't played.
+- `blind` default is now **false** (new profiles; existing ones keep their choice).
+- UI: "Who's listening" → "Clean lyrics only…" checkbox. The demo catalog marks about 1 song in 7 explicit.
+- Sim (2 liked genres, demo): s3 13 % rejected-genre share / 65 % likes with clean on vs 3 % / 67 % with it off. The demo catalog is small and the filter removes a seventh of it, so liked genres run dry sooner; not a regression (same numbers as 1.3 with it off).
+- Tests 55/55 (fixtures now say `explicit: false` explicitly).
+
 ## Status (2026-12-15, web 2.1: loving a genre stocks it)
 User: "set it to Kids and it didn't give me any kids songs". Trace (run 2ap1xvj607an, 01:26Z, app 1.5): loved [95], 115 clips ready, 27 samples, 0 Kids. Loved genres only steered *discovery draws* and the prior, and discovery never runs while the stock is full.
 - `Prefetcher.lovedShort(s)`: loved, non-hated genres with fewer than `LovedMin` = 6 ready clips. The pass now runs even with a full stock when one is short, fetches exactly those genres' charts (`expand({ only, chartsOnly })`), and stocks their songs first. `widenIfNarrow()` also fires mid-session for a short loved genre.

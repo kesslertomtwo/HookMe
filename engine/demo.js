@@ -13,7 +13,8 @@ function make(g, artist, i) {
   const key = `demo:${g}-${artist}-${i}`;
   return newTrack({ key, title: `${WORDS[(g + i) % WORDS.length]} ${WORDS[(artist * 7 + i * 3) % WORDS.length]}`, artist: artistName(g, artist),
     artistId: `${g}-${artist}`, album: 'Demo Sessions', previewUrl: 'demo-audio:' + key, rank: 10 ** (2 + artist % 5),
-    year: 1970 + (artist * 13 + i) % 55, genres: [g], source: `chart:${g}` });
+    year: 1970 + (artist * 13 + i) % 55, genres: [g], source: `chart:${g}`,
+    explicit: (g + artist * 3 + i) % 7 === 0, explicitChecked: true });   // about 1 in 7 demo songs is "explicit"
 }
 const parse = id => { const p = String(id).split('-'); return p.length === 2 && /^\d+$/.test(p[0]) && /^\d+$/.test(p[1]) ? [+p[0], +p[1]] : null; };
 
@@ -30,6 +31,7 @@ export class DemoCatalog {
     const p = parse(id); if (!p) return [];
     return Array.from({ length: limit }, (_, k) => ({ ...make(p[0], p[1], 100 + k), seedArtist: seed ?? null, source: `artist:${id}` }));
   }
+  async explicitOf(t) { return typeof t.explicit === 'boolean' ? t.explicit : null; }
   async refresh(t) { return { ...t, previewUrl: 'demo-audio:' + t.key, isrc: 'DEMO' + String(hash(t.key) % 1e8).padStart(8, '0') }; }
   async searchPlaylists(q) { return [{ id: `${G[hash(q) % G.length].id}-all`, title: q }]; }
   async artistPlaylists(id) {

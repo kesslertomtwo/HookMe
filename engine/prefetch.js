@@ -1,5 +1,5 @@
 // Clip cache and background stocking: port of ClipCache.cs and Prefetcher.cs. Clip bytes live in IndexedDB.
-import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres } from './model.js';
+import { Mood, artistKey, langAllowed, sessionSize, dislikedGenres, cleanOk } from './model.js';
 import { joint } from './taste.js';
 import { TasteService } from './discovery.js';
 import { AUDIO_VERSION } from './store.js';
@@ -80,6 +80,16 @@ export class ClipCache {
     this.store.backend.delClip(key).catch(() => {});
   }
 
+  /** Looks up whether a song is explicit (once) and remembers the answer on the track. */
+  async checkExplicit(t, country) {
+    if (typeof t.explicit === 'boolean' || t.explicitChecked) return t.explicit;
+    const ex = this.cat.explicitOf ? await this.cat.explicitOf(t, country, this.itunes) : null;
+    t.explicit = typeof ex === 'boolean' ? ex : null; t.explicitChecked = true;
+    const stored = this.store.tracks.get(t.key);
+    if (stored && stored !== t) { stored.explicit = t.explicit; stored.explicitChecked = true; }
+    return t.explicit;
+  }
+
   setOffset(key, offset) { const c = this.store.clips.get(key); if (c) c.bestOffsetSec = Math.max(0, offset); }
 
   stats() { let bytes = 0; for (const c of this.store.clips.values()) bytes += c.bytes; return { count: this.store.clips.size, bytes }; }
@@ -114,9 +124,16 @@ export function overQuota(ready, quota) {
   return out;
 }
 
-/** Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated or explicitly killed. */
-export function wanted(t, models, s) {
+/** "Clean only" is on and nobody has checked this song yet: keep its clip, don't play it until checked. */
+export const cleanPending = (t, s) => s.cleanOnly && t.explicit == null && !t.explicitChecked;
+
+/**
+ * Tracks whose clip is worth keeping for the active profile(s): unseen, not rejected, genre not hated or explicitly
+ * killed, language allowed, and clean when "Clean lyrics only" is on (opts.pendingOk: also keep unchecked ones).
+ */
+export function wanted(t, models, s, opts = {}) {
   if (t.source.startsWith('calib:')) return false;
+  if (!cleanOk(t, s) && !(opts.pendingOk && cleanPending(t, s))) return false;
   if (t.genres.some(g => s.hatedGenres.includes(g)) || !langAllowed(t, s)) return false;
   for (const m of models) {
     if (m.seen.has(t.key) || m.rejected.has(t.key)) return false;
@@ -218,7 +235,16 @@ export class Prefetcher {
   async #pass(minReady) {
     const { ids, models, s } = this.context();
     const keep = this.protected();
-    this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s); }, keep);
+    this.cache.evict(s.cacheCapMb * 1048576, k => { const t = this.store.tracks.get(k); return !t || !wanted(t, models, s, { pendingOk: true }); }, keep);
+    // "Clean lyrics only": rate cached clips nobody has checked yet (they wait, unplayed, until rated). Up to 60 a pass.
+    if (s.cleanOnly) {
+      const pending = [...this.store.clips.keys()].map(k => this.store.tracks.get(k)).filter(t => t && cleanPending(t, s) && wanted(t, models, s, { pendingOk: true })).slice(0, 60);
+      if (pending.length) this.status = `checking ${pending.length} songs for explicit lyrics`;
+      let next = 0;
+      const rate = async () => { while (next < pending.length) { const t = pending[next++]; try { await this.cache.checkExplicit(t, s.country); } catch { /* stays unrated */ } } };
+      await Promise.all([rate(), rate(), rate()]);
+      for (const t of pending) if (t.explicitChecked && t.explicit !== false && !keep.has(t.key)) this.cache.remove(t.key);
+    }
     // Genre quota; a genre the listener keeps turning down gets a quarter of it (web 1.3: it held ~70 % of the stock).
     const disliked = dislikedGenres(models), base = genreQuota(this.target(), s.range);
     const quotaOf = g => disliked.has(g) ? Math.max(2, Math.ceil(base / 4)) : base;
@@ -234,7 +260,7 @@ export class Prefetcher {
     const need = Math.max(target - ready, 4 * missing, lovedNeed);
     const lovedTrack = t => t.genres.some(g => lovedShort.has(g));
     const fresh = t => t.genres.length > 0 && t.genres.every(g => !present.has(g) && !disliked.has(g));
-    const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s));
+    const uncached = () => [...this.store.tracks.values()].filter(t => !this.store.clips.has(t.key) && wanted(t, models, s, { pendingOk: true }));
     const stockable = list => {   // how many of these fit under the quota
       const counts = genreCounts(this.readyTracks());
       let n = 0;
@@ -289,6 +315,7 @@ export class Prefetcher {
       while (next < picks.length && got < need) {
         const t = picks[next++];
         if (full(t, stocked)) continue;
+        if (cleanPending(t, s)) { try { await this.cache.checkExplicit(t, s.country); } catch { /* unrated */ } if (!cleanOk(t, s)) continue; }
         for (const g of t.genres) stocked.set(g, (stocked.get(g) ?? 0) + 1);   // reserve before the download
         try { if (await this.cache.ensure(t, s.country)) got++; else for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }
         catch { for (const g of t.genres) stocked.set(g, stocked.get(g) - 1); }

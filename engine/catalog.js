@@ -73,8 +73,9 @@ export class DeezerCatalog {
     if (!t.key.startsWith('dz:')) return null;
     const e = await this.get(`/track/${t.key.slice(3)}`);
     const y = typeof e.release_date === 'string' && e.release_date.length >= 4 ? parseInt(e.release_date.slice(0, 4), 10) : NaN;
+    const ex = typeof e.explicit_lyrics === 'boolean' ? e.explicit_lyrics : t.explicit;
     return { ...t, previewUrl: 'preview' in e ? nullIfEmpty(e.preview) : t.previewUrl, isrc: 'isrc' in e ? nullIfEmpty(e.isrc) : t.isrc,
-      year: y > 1900 ? y : t.year };
+      year: y > 1900 ? y : t.year, explicit: ex, explicitChecked: t.explicitChecked || typeof e.explicit_lyrics === 'boolean' };
   }
 
   async searchPlaylists(query, limit) {
@@ -114,6 +115,7 @@ export class DeezerCatalog {
       album: typeof e.album === 'object' && e.album ? e.album.title ?? '' : '',
       previewUrl: nullIfEmpty(e.preview), rank: typeof e.rank === 'number' ? e.rank : 0,
       genres: [...(genres ?? [])], source, seedArtist: seed,
+      explicit: typeof e.explicit_lyrics === 'boolean' ? e.explicit_lyrics : null, explicitChecked: typeof e.explicit_lyrics === 'boolean',
     });
   }
 }
@@ -125,6 +127,18 @@ export class ItunesPreviews {
     await this.throttle.wait();
     const url = `https://itunes.apple.com/search?media=music&entity=song&limit=8&country=${encodeURIComponent(country)}&term=${encodeURIComponent(artist + ' ' + title)}`;
     return ItunesPreviews.bestMatch(await this.http.json(url), artist, title);
+  }
+  /** true / false, or null when Apple has no matching song. trackExplicitness: explicit | cleaned | notExplicit. */
+  async explicit(artist, title, country) {
+    await this.throttle.wait();
+    const url = `https://itunes.apple.com/search?media=music&entity=song&limit=8&country=${encodeURIComponent(country)}&term=${encodeURIComponent(artist + ' ' + title)}`;
+    const r = ItunesPreviews.match(await this.http.json(url), artist, title);
+    return r?.trackExplicitness ? r.trackExplicitness === 'explicit' : null;
+  }
+  static match(root, artist, title) {
+    const na = norm(artist), nt = norm(title);
+    return (root?.results ?? []).find(r => { const ra = norm(r.artistName), rt = norm(r.trackName);
+      return ra.length > 0 && rt.length > 0 && (ra.includes(na) || na.includes(ra)) && (rt.startsWith(nt) || nt.startsWith(rt)); }) ?? null;
   }
   static bestMatch(root, artist, title) {
     const na = norm(artist), nt = norm(title);
@@ -222,13 +236,28 @@ export class RegionalCatalog {
   async artistPlaylists(artistId, artistName, limit) { const id = await this.deezerArtist(artistId, artistName); return id ? this.dz.artistPlaylists(id, limit) : []; }
   playlistTracks(id, limit, genres, seed) { return this.dz.playlistTracks(id, limit, genres, seed); }
 
+  /**
+   * Is the song explicit? Deezer knows for its own songs; Apple's chart feed doesn't say, so its songs are looked up on
+   * Deezer, then on Apple's search. Returns true / false, or null when nobody knows (treated as not clean).
+   */
+  async explicitOf(t, country, itunes) {
+    if (typeof t.explicit === 'boolean') return t.explicit;
+    try {
+      if (t.key.startsWith('dz:')) return (await this.dz.refresh(t))?.explicit ?? null;
+      const hit = await this.dz.findTrack(t.artist, t.title);
+      if (typeof hit?.explicit === 'boolean') return hit.explicit;
+    } catch { /* try Apple */ }
+    try { return itunes ? await itunes.explicit(t.artist, t.title, country) : null; } catch { return null; }
+  }
+
   /** Apple tracks keep Apple's preview (it doesn't expire); Deezer supplies the ISRC for the Amazon export. */
   async refresh(t) {
     if (t.key.startsWith('dz:')) return this.dz.refresh(t);
     const hit = await this.dz.findTrack(t.artist, t.title);
     if (!hit) return t;
     const fresh = await this.dz.refresh(hit);
-    return { ...t, isrc: fresh?.isrc ?? t.isrc, year: t.year ?? fresh?.year ?? null };
+    return { ...t, isrc: fresh?.isrc ?? t.isrc, year: t.year ?? fresh?.year ?? null,
+      explicit: typeof t.explicit === 'boolean' ? t.explicit : fresh?.explicit ?? null, explicitChecked: t.explicitChecked || typeof fresh?.explicit === 'boolean' };
   }
 }
 

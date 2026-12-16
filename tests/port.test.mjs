@@ -12,7 +12,7 @@ import { pickGenres, genreWeight, titleWords } from '../engine/discovery.js';
 import { createEngine } from '../engine/api.js';
 import { AppStore } from '../engine/store.js';
 
-const T = (key, genres = [132], artistId = 'a1', o = {}) => newTrack({ key, title: o.title ?? 'Song', artist: o.artist ?? artistId, artistId, genres, rank: o.rank ?? 1000, year: o.year ?? 2010, ...o });
+const T = (key, genres = [132], artistId = 'a1', o = {}) => newTrack({ key, title: o.title ?? 'Song', artist: o.artist ?? artistId, artistId, genres, rank: o.rank ?? 1000, year: o.year ?? 2010, explicit: false, ...o });
 
 // ---------- language (C# LangTests) ----------
 test('language: detects common cases', () => {
@@ -425,7 +425,7 @@ test('stocking: no genre takes more than its share of the ready clips, and a lop
   // Genre 1 has a huge chart; the others have 20 songs each.
   const cat = {
     genres: async () => genres,
-    genreChart: async g => Array.from({ length: g === 1 ? 300 : 20 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })),
+    genreChart: async g => Array.from({ length: g === 1 ? 300 : 20 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p', explicit: false })),
     relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
   };
   const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
@@ -519,7 +519,7 @@ test('stocking: turned-down genres shrink to a quarter share, and a narrow stock
   const charts = [];
   const cat = {
     genres: async () => genres,
-    genreChart: async g => { charts.push(g); return Array.from({ length: 30 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })); },
+    genreChart: async g => { charts.push(g); return Array.from({ length: 30 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p', explicit: false })); },
     relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
   };
   const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
@@ -738,7 +738,7 @@ test('a newly loved genre gets clips at once though the stock is already full (u
   const charts = [];
   const cat = {
     genres: async () => genres,
-    genreChart: async g => { charts.push(g); return Array.from({ length: 40 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p' })); },
+    genreChart: async g => { charts.push(g); return Array.from({ length: 40 }, (_, i) => newTrack({ key: `k${g}-${i}`, title: `S${g} ${i}`, artist: `A${g}-${i}`, artistId: `${g}-${i}`, genres: [g], rank: 1000, previewUrl: 'https://p', explicit: false })); },
     relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
   };
   const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
@@ -762,4 +762,60 @@ test('a newly loved genre gets clips at once though the stock is already full (u
   let got = 0;
   for (let i = 0; i < 6; i++) got += (await ss.next(s.run.id, 2, new Map())).filter(x => store.tracks.get(x.key).genres.includes(95)).length;
   assert.ok(got >= 2, `kids samples in the first 12: ${got}`);
+});
+
+// ---------- web 2.2: clean lyrics only (default on), blind off by default ----------
+test('clean only: defaults on, Deezer flag parsed, unknown songs looked up before playing, explicit never sampled or playlisted', async () => {
+  assert.equal(defaultSettings().cleanOnly, true); assert.equal(defaultSettings().blind, false);
+  assert.equal(cleanSettings({ cleanOnly: undefined }, ['en']).cleanOnly, true, 'old profiles get it on');
+  assert.equal(cleanSettings({ cleanOnly: false }, ['en']).cleanOnly, false);
+  const dz = DeezerCatalog.parseTrack({ id: 1, title: 'X', explicit_lyrics: true, artist: { id: 2, name: 'A' } }, [1], 'chart:1', null);
+  assert.equal(dz.explicit, true); assert.equal(dz.explicitChecked, true);
+  assert.equal(AppleCharts.parse(FEED, 132)[0].explicit, null, 'Apple feed does not say');
+  // Apple song → Deezer search says clean; unmatched → Apple search; nobody knows → null.
+  const http = fakeHttp(u => u.host === 'itunes.apple.com' ? { results: u.searchParams.get('term').includes('Rude') ? [{ artistName: 'Magic!', trackName: 'Rude Song', trackExplicitness: 'explicit' }] : [] }
+    : u.pathname === '/search' ? { data: u.searchParams.get('q').includes('Espresso') ? [{ id: 9, title: 'Espresso', explicit_lyrics: false, artist: { id: 3, name: 'Sabrina Carpenter' } }] : [] } : {});
+  const cat = regional(http), it = new ItunesPreviews(http, 0);
+  assert.equal(await cat.explicitOf(T('it:1', [1], 'am:1', { artist: 'Sabrina Carpenter', title: 'Espresso', explicit: null }), 'US', it), false);
+  assert.equal(await cat.explicitOf(T('it:2', [1], 'am:2', { artist: 'Magic!', title: 'Rude Song', explicit: null }), 'US', it), true);
+  assert.equal(await cat.explicitOf(T('it:3', [1], 'am:3', { artist: 'Nobody', title: 'Nothing', explicit: null }), 'US', it), null);
+
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = (await e.api('/api/state')).profiles[0].id;
+  await e.prefetcher.runPass(null);
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me], mood: 'Any' } });
+  const served = [];
+  for (let n = 0; n < s.planned;) {
+    const items = await e.api(`/api/session/${s.id}/next?count=4`);
+    if (!items.length) break;
+    for (const x of items) { n++; served.push(x.key); await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: x.key, profileId: me, vote: 'Love', reactionMs: 900 } }); }
+  }
+  assert.ok(served.every(k => e.store.tracks.get(k).explicit === false), 'no explicit or unrated sample');
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.ok(run.playlist.every(p => e.store.tracks.get(p.key).explicit === false), 'no explicit song in the playlist');
+  assert.ok([...e.store.tracks.values()].some(t => t.explicit === true), 'the demo catalog does have explicit songs');
+});
+
+test('clean only: clips cached before the setting existed are rated, not thrown away; explicit ones are dropped', async () => {
+  const { Prefetcher, ClipCache } = await import('../engine/prefetch.js');
+  const { Discovery } = await import('../engine/discovery.js');
+  const store = await AppStore.open(memoryBackend());
+  store.profiles[0].settings = defaultSettings();
+  const lookups = [];
+  const cat = { genres: async () => [{ id: 1, name: 'g' }], genreChart: async () => [], relatedArtists: async () => [], artistTop: async () => [], refresh: async t => t,
+    explicitOf: async t => { lookups.push(t.key); return t.title.includes('dirty') ? true : t.title.includes('mystery') ? null : false; } };
+  const http = { bytes: async () => ({ status: 200, type: 'audio/mpeg', body: new Uint8Array(100) }) };
+  const pf = new Prefetcher(store, new Discovery(cat, store, null, Math.random), new ClipCache(store, http, cat, null), null);
+  for (const [i, title] of ['clean song', 'dirty song', 'mystery song', 'clean two'].entries()) {
+    const t = newTrack({ key: `old${i}`, title, artist: `A${i}`, artistId: `${i}`, genres: [1], previewUrl: 'https://p' });
+    delete t.explicit; delete t.explicitChecked;        // as stored by web 2.1
+    store.tracks.set(t.key, t); await pf.cache.ensure(t, 'US');
+  }
+  assert.equal(pf.readyTracks().length, 0, 'unrated clips are not played');
+  await pf.runPass(null);
+  assert.deepEqual(lookups.sort(), ['old0', 'old1', 'old2', 'old3']);
+  assert.deepEqual(pf.readyTracks().map(t => t.key).sort(), ['old0', 'old3']);
+  assert.ok(!store.clips.has('old1') && !store.clips.has('old2'), 'explicit and unratable clips dropped');
+  store.profiles[0].settings.cleanOnly = false;
+  assert.equal(pf.readyTracks().length, 2, 'turning it off plays everything that is left');
 });

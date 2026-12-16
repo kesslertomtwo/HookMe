@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '2.1-web';
+export const VERSION = '2.2-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -34,8 +34,13 @@ export function newTrack(o) {
     isrc: o.isrc ?? null, previewUrl: o.previewUrl ?? null, rank: o.rank ?? 0, year: o.year ?? null,
     genres: [...new Set(o.genres ?? [])], source: o.source ?? '', seedArtist: o.seedArtist ?? null,
     audio: o.audio ?? null, audioVersion: o.audioVersion ?? 0,
+    // true = explicit lyrics, false = clean, null = not known yet; explicitChecked = we looked and this is the answer.
+    explicit: typeof o.explicit === 'boolean' ? o.explicit : null, explicitChecked: !!o.explicitChecked,
   };
 }
+
+/** "Clean lyrics only": only songs known to be clean. Unknown counts as not clean (a child may be choosing). */
+export const cleanOk = (t, s) => !s.cleanOnly || t.explicit === false;
 
 export const Mood = { Any: 'Any', LowDark: 'LowDark', LowBright: 'LowBright', HighDark: 'HighDark', HighBright: 'HighBright' };
 export const MOODS = Object.values(Mood);
@@ -45,7 +50,7 @@ export const isPositive = v => v === 'Love' || v === 'Keep' || v === 'Hooked';
 export function defaultSettings() {
   return {
     sampleSeconds: 4, budgetMinutes: 2.5, playlistLength: 30, adventure: 0.35, popularity: 0.5, range: 0.5,
-    blind: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
+    blind: false, cleanOnly: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
     country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250,
   };
 }
@@ -64,7 +69,7 @@ export function cleanSettings(s, knownLangs) {
   s.country = typeof s.country === 'string' && /^[a-z]{2}$/i.test(s.country) ? s.country.toUpperCase() : 'US';
   s.languages = [...new Set((s.languages ?? []).filter(l => knownLangs.includes(l)))];
   s.algorithm = 'taste';   // the web app ships the taste map only; "classic" stays in the lab
-  s.blind = !!s.blind; s.compareHookFinders = !!s.compareHookFinders; s.allowUnknownLanguage = !!s.allowUnknownLanguage;
+  s.blind = !!s.blind; s.cleanOnly = s.cleanOnly !== false; s.compareHookFinders = !!s.compareHookFinders; s.allowUnknownLanguage = !!s.allowUnknownLanguage;
   return s;
 }
 

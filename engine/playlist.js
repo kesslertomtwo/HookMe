@@ -1,5 +1,5 @@
 // Session votes → playlist with a reason per track: port of Playlist.cs (taste-map path, ranker, exports).
-import { artistKey, beliefScore, isPositive, songId, langAllowed } from './model.js';
+import { artistKey, beliefScore, isPositive, songId, langAllowed, cleanOk } from './model.js';
 import { joint } from './taste.js';
 import { byPopularityFit } from './discovery.js';
 
@@ -138,7 +138,7 @@ export class PlaylistBuilder {
     const songs = new Set(liked.map(l => songId(l.track)));
     for (const m of models) for (const k of m.seen) { const t = st.tracks.get(k); if (t) songs.add(songId(t)); }
     const candidates = [...expansion.values()].map(x => x.t).filter(t => {
-      if (likedKeys.has(t.key) || t.genres.some(g => s.hatedGenres.includes(g) || models.some(m => m.sunk(g))) || !langAllowed(t, s)) return false;
+      if (likedKeys.has(t.key) || t.genres.some(g => s.hatedGenres.includes(g) || models.some(m => m.sunk(g))) || !langAllowed(t, s) || !cleanOk(t, s)) return false;
       const id = songId(t);
       if (songs.has(id)) return false;
       songs.add(id);
