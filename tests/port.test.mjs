@@ -1210,3 +1210,27 @@ test('fingerprint check: math finds the telling dimensions; the page run downloa
     assert.deepEqual((await e2.api('/api/calibration')).result.aucWeighted, r.aucWeighted);
   } finally { DefaultParams.audioVar = before; CalibrationService.TickMs = 1000; }
 });
+
+// ---------- web 3.1: group rule (3–5 people; also duos) ----------
+test('group rule: mix 0 is the old soft-min; the least-served member leads; a predicted hater vetoes; settings clamp', async () => {
+  const { joint, groupJoint, championOf, GroupVeto } = await import('../engine/taste.js');
+  const p = [{ mu: 0.6, sd: 0.2 }, { mu: 0.1, sd: 0.3 }, { mu: 0.4, sd: 0.1 }];
+  assert.deepEqual(groupJoint(p, { lambda: 0, champion: 1 }), joint(p));
+  const j = groupJoint(p, { lambda: 1, champion: 0 });
+  assert.equal(j.mu, 0.6); assert.equal(j.vetoed, false);
+  assert.ok(groupJoint(p, { lambda: 0.5, champion: 0 }).mu > joint(p).mu, 'leans towards the champion');
+  assert.equal(groupJoint([{ mu: 0.9, sd: 0.1 }, { mu: GroupVeto - 0.01, sd: 0.1 }], { lambda: 0.5, champion: 0 }).vetoed, true);
+  assert.equal(championOf([3, 1, 1], 0), 1); assert.equal(championOf([3, 1, 1], 2), 2); assert.equal(championOf([0, 0, 0], 4), 1);
+  assert.equal(cleanSettings({ groupMix: 7 }, ['en']).groupMix, 1);
+  assert.equal(cleanSettings({}, ['en']).groupMix, 0.5);
+  // A duo session runs with it and still builds a full playlist.
+  const e = await createEngine({ backend: memoryBackend(), http: noNet, demo: true, autostart: false });
+  const me = e.store.profiles[0].id, them = (await e.api('/api/profiles', { method: 'POST', body: { name: 'Maya' } })).id;
+  const s = await e.api('/api/session', { method: 'POST', body: { profileIds: [me, them], mood: 'Any' } });
+  for (let i = 0; i < 4; i++) for (const it of await e.api(`/api/session/${s.id}/next?count=2`)) {
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: me, vote: 'Love', reactionMs: 800 } });
+    await e.api(`/api/session/${s.id}/vote`, { method: 'POST', body: { key: it.key, profileId: them, vote: i % 2 ? 'Keep' : 'NotThis', reactionMs: 800 } });
+  }
+  const run = await e.api(`/api/session/${s.id}/finish`, { method: 'POST' });
+  assert.equal(run.playlist.length, 30);
+});

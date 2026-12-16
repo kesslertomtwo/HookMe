@@ -204,6 +204,31 @@ export function joint(p) {
   return { mu, sd: Math.sqrt(v) };
 }
 
+/**
+ * Group rule for 3–5 people (web 3.1, chosen in tests/sim_group.mjs). g = { lambda, champion, veto }:
+ *  - lambda 0 = consensus (soft-min, exactly joint());
+ *  - lambda 1 = "champions": the slot goes to the member the session has served least (g.champion), as long as
+ *    nobody is predicted to hate the song (every mu ≥ veto; otherwise .vetoed, and pick() ranks it last);
+ *  - in between: a mix of the two ("Crowd-pleaser ↔ Everyone gets their song").
+ */
+export const GroupVeto = -0.2;
+export function groupJoint(p, g) {
+  const soft = joint(p);
+  if (!g || p.length < 2) return soft;
+  const lam = clamp(g.lambda ?? 0, 0, 1), veto = g.veto ?? GroupVeto;
+  const vetoed = lam > 0 && p.some(x => x.mu < veto);
+  if (lam === 0) return soft;
+  const c = p[clamp(g.champion ?? 0, 0, p.length - 1)];
+  return { mu: (1 - lam) * soft.mu + lam * c.mu, sd: (1 - lam) * soft.sd + lam * c.sd, vetoed };
+}
+
+/** The member served least so far (fewest positive votes this session); ties go round-robin by sample number. */
+export function championOf(likes, turn = 0) {
+  const n = likes.length, min = Math.min(...likes);
+  for (let k = 0; k < n; k++) { const i = (turn + k) % n; if (likes[i] === min) return i; }
+  return 0;
+}
+
 export function score(phase, j, bar, adventure) {
   switch (phase) {
     case Phase.Probe: return j.mu < -0.45 ? -Number.MAX_VALUE : j.sd + 0.3 * j.mu;
@@ -230,7 +255,8 @@ export function pick(pool, n, models, itemOf, c) {
   if (pool.length === 0 || n <= 0) return { picks, phase, trace };
   const items = pool.map(t => ({ t, x: itemOf(t) }));
   let gps = [...models];
-  const theBar = bar(items.map(i => joint(gps.map(g => g.predict(i.x))).mu), c.playlistLength);
+  const J = p => (c.group ? groupJoint(p, c.group) : joint(p));
+  const theBar = bar(items.map(i => J(gps.map(g => g.predict(i.x))).mu), c.playlistLength);
   const artists = new Set();
   const window = (c.recentGenres ?? []).slice(-(GenreWindow - 1)).map(g => [...g]);
   const cap = genreCap(c.range ?? 0.5), range = c.range ?? 0.5, disliked = c.disliked?.size ? c.disliked : null;
@@ -243,17 +269,17 @@ export function pick(pool, n, models, itemOf, c) {
     // comes back only when nothing else is on hand. Without ctx.disliked this is exactly the C# rule (golden vectors).
     let best = -1, bestScore = -Infinity, bestTier = 4, bestCapped = true;
     for (let i = 0; i < items.length; i++) {
-      const j = joint(gps.map(g => g.predict(items[i].x)));
+      const j = J(gps.map(g => g.predict(items[i].x)));
       const genres = items[i].t.genres;
       let repeats = 0, capped = false;
       for (const g of genres) { const k = counts.get(g) ?? 0; repeats += k; if (k >= cap) capped = true; }
-      const tier = (disliked && genres.length > 0 && genres.every(g => disliked.has(g)) ? 2 : 0) + (capped ? 1 : 0);
+      const tier = ((disliked && genres.length > 0 && genres.every(g => disliked.has(g))) || j.vetoed ? 2 : 0) + (capped ? 1 : 0);
       const s = score(mode, j, theBar, c.adventure) - (artists.has(items[i].t.artistKey) ? 0.3 : 0) - (0.05 + 0.1 * range) * repeats;
       if (best < 0 || tier < bestTier || (tier === bestTier && s > bestScore)) { bestScore = s; best = i; bestTier = tier; bestCapped = capped; }
     }
     if (best < 0) break;
     const chosen = items[best];
-    const preds = gps.map(g => g.predict(chosen.x)), jc = joint(preds);
+    const preds = gps.map(g => g.predict(chosen.x)), jc = J(preds);
     let rep = 0; for (const g of chosen.t.genres) rep += counts.get(g) ?? 0;
     trace.push({ key: chosen.t.key, mode: mode === phase ? phase : `${phase}>Probe`, mu: round3(jc.mu), sd: round3(jc.sd),
       p: preds.map(p => round3(TasteGP.pLike(p))), score: round3(bestScore), capped: bestCapped, rep, ...(bestTier >= 2 ? { disliked: true } : {}) });

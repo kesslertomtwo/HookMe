@@ -1,0 +1,16 @@
+# HookMe relay (PLAN.md, stage 3). Deployed by .github/workflows/relay.yml with the repo secrets
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Free plan: SQLite-backed Durable Objects.
+name = "hookme-relay"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://kesslertomtwo.github.io"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

@@ -12,6 +12,13 @@ Repo: github.com/kesslertomtwo/hookme (Claude pushes via the GitHub app; Pages s
 **App URL: https://kesslertomtwo.github.io/HookMe/ (capital H and M; Pages paths are case-sensitive and the repo is named HookMe. /hookme/ gives a 404).**
 Paths in older sections below (src/, tests/, wwwroot/) are now under `lab/`.
 
+## Status (2026-12-15, web 3.1: relay server built; group rule chosen)
+- **Relay** (`relay/`): `RoomCore` (protocol, 5 members, 600 KB frames, rate limit 30/s burst 60, host = first in, reconnect keeps place and role, 2 h expiry) + Worker/Durable Object (`POST /rooms`, `GET /rooms/{code}`, `/rooms/{code}/ws`, origin allow-list) + `dev-server.mjs` (same logic on node + ws). Tests: `cd relay && npm test` (4) and `test/worker.live.mjs` against `wrangler dev` (real workerd; passed). Deploy: `.github/workflows/relay.yml` (tests, then wrangler-action if the two Cloudflare secrets exist; otherwise a notice and no deploy). **Not deployed: waiting on the user's Cloudflare account + secrets.**
+- **Group rule**: `groupJoint` / `championOf` in taste.js, `rank(..., group)` in playlist.js, `settings.groupMix` (default 0.5). Numbers and decision in PLAN.md. Applies to same-device duos now too (sim: duo worst-served member 65 → 72 %, playlist bangers 55 → 60 %). Golden vectors unchanged (λ = 0 path is the old code).
+- `tests/sim_group.mjs [groups] [sessions] [sizes] [lambdas]`: slow for 5 people (GP refits): 8 groups × 3 sessions × 3 rules ≈ 4 min per size; run sizes in parallel. The 16-group, 4-size sweep didn't finish in 25 min.
+- **Next: the room in the app** (PLAN.md "Room in the app: spec").
+- Tests 67/67 node, relay 4/4, smoke + match_card UI clean.
+
 ## Status (2026-12-15, web 3.0: the rest of the 20-item menu that needs no server)
 Done in one batch: 9, 13, 15, 16, 18, 19, 20. Left: 11 and 14 (both need the Cloudflare relay; user action in PLAN.md).
 - **9 More like this** (play screen button, key M; solo only, not kid runs): counts as Love, then `POST /api/session/{id}/like { key, requeue }` → `SessionService.moreLike`. The page hands back the samples it had chosen but not played (`requeue`), so the change is heard from the very next sample. `s.anchor = { key, left: LikeSpan = 6 }`: in `#choose`, up to half of each batch is replaced by the ready songs closest to the anchor (GP kernel normalised by selfVar), one song per artist over the whole lean (first try gave the same artist 2.4 of 6 samples). Trace mode `Like`. In the background `Prefetcher.stockLike` → `Discovery.like` (artist top 4 + 4 related × 2, interleaved) stocks up to `LikeStock` = 8 clips outside the genre quota; they're protected for the session (`s.likeKeys`). Undo of the vote clears the anchor. Measured (demo, 10 runs): same-genre samples in the next 6: 0.0 → 3.0; same artist 1.0. Touch: hold on the circle was already "replay", so it's a button, not a long-press.
@@ -83,7 +90,7 @@ User: "there doesn't appear to be any profile support (the only option is 'Me')"
 
 ### The 20-item enhancement menu (offered 2026-12-15 ~20:07; recorded here 21:55 because it was missing)
 Done: 1 kid profile (2.3 chips + 2.4), 2 kids mode (2.4), 3 undo (2.6), 5 quick-start seeds (2.5), 6 decades (2.9), 7 ten more (2.8), 8 presets (2.9), 17 Wi-Fi only (2.9), 10 preview on results (2.8), 12 share link (2.7), 9 more like this, 13 match card, 15 auto-export, 16 play on YouTube without saving, 18 lock-screen/headset controls, 19 fingerprint check, 20 diagnostics summary (all 3.0). 4 haptics already existed (`buzz`).
-Open: 11 two phones anywhere, relay (L) · 14 auto-sync between devices (L). Both need the user's Cloudflare account (PLAN.md "What the user needs to do", stage 3).
+Open: 11 two phones anywhere (relay server done in 3.1; the room UI in the app is next, spec in PLAN.md) · 14 auto-sync between devices (L). Deploying needs the user's Cloudflare account (PLAN.md "What the user needs to do", stage 3).
 
 ### User's order (2026-12-15 20:28), in this sequence
 **21:29 decision: no Spotify (user has no Premium, which dev mode requires) and no Apple MusicKit (won't pay $99/yr). Exports = YouTube + Amazon CSV + "other stuff".** Spotify notes below are kept for reference only.
@@ -551,11 +558,12 @@ Tests: 100 C# + 17 JS. Simulator regression test: taste map > 2.5× classic, and
 - YouTube: Google verification of the OAuth app plus a quota increase request.
 
 ## Handoff inputs (everything this session relied on)
-Updated 2026-12-15 22:55 (web 3.0). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
+Updated 2026-12-15 (web 3.1). **The GitHub repo kesslertomtwo/hookme is the full handoff**: clone it, read PLAN.md, then this file (newest status first).
 | Input | Status |
 |---|---|
 | Repo root: PLAN.md, LEDGER.md (this), README.md, YOUTUBE_SETUP.md (web client guide), index.html + app/ (UI, fonts, icons), engine/ (browser engine), sw.js + tools/ (generated offline cache: `node tools/build-sw.mjs`), manifest.webmanifest, tests/ (node tests, fixtures, ui/*.py incl. profiles.py, sim_variety.mjs, bench_next.mjs), probe/ | **needed** |
 | User's 20-item enhancement menu (2026-12-15 20:07) and his order (see web 2.3 status) | **needed** |
+| relay/ (Worker, Durable Object, dev server, tests), .github/workflows/relay.yml, tests/sim_group.mjs | **needed** |
 | lab/: C# reference app + simulator. Several web fixes are not mirrored there (see "Lab divergence" notes in web 1.0–1.3) | **needed** (algorithm reference; no new user features) |
 | User's phone/PC traces and CSV from 2026-12-15 (hookme-trace-…1657.jsonl, …1746.jsonl, HookMe_2026-12-15_1653.csv) | reference only (findings summarised in web 1.1–1.3) |
 | User decisions 2026-12-15: browser app is the main app; C# = lab; relay for 2–5 people; "not this one" must never mean "genre is good" (blind mode; people are loath to reject genres); preload on page open; nicer design without losing speed; keep improving autonomously | **needed** (recorded in the status sections) |

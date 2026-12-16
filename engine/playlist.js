@@ -1,28 +1,37 @@
 // Session votes → playlist with a reason per track: port of Playlist.cs (taste-map path, ranker, exports).
 import { artistKey, beliefScore, isPositive, songId, langAllowed, cleanOk } from './model.js';
-import { joint } from './taste.js';
+import { joint, groupJoint, TasteGP } from './taste.js';
 import { byPopularityFit } from './discovery.js';
 
 /** Diversity and confidence penalties (tuned in the lab simulator; see LEDGER). */
 export const Lambda = 0.15, Caution = 0.3;
 
-export function rank(candidates, gps, k) {
-  const scored = candidates.map(c => { const j = joint(gps.map(g => g.predict(c.x))); return { ...c, score: j.mu - Caution * j.sd }; })
+/**
+ * group (3+ listeners, web 3.1): { lambda }. Each slot's champion is the member the playlist has served least so far
+ * (sum of their like-chances over the songs already chosen); vetoed songs (someone predicted to hate it) come last.
+ */
+export function rank(candidates, gps, k, group = null) {
+  const lam = group && gps.length >= 2 ? group.lambda ?? 0 : 0;
+  const scored = candidates.map(c => { const p = gps.map(g => g.predict(c.x)), j = joint(p); return { ...c, p, score: j.mu - Caution * j.sd }; })
     .sort((a, b) => b.score - a.score).slice(0, Math.max(k * 6, 60));
   if (scored.length === 0) return [];
   const ref = scored[0].x, norm = Math.max(1e-9, gps[0].itemKernel(ref, ref));
-  const chosen = [], perArtist = new Map();
+  const chosen = [], perArtist = new Map(), served = gps.map(() => 0);
   while (chosen.length < k && scored.length > 0) {
-    let best = -1, bestV = -Number.MAX_VALUE;
+    let best = -1, bestV = -Number.MAX_VALUE, bestVeto = true;
+    const champion = lam > 0 ? served.indexOf(Math.min(...served)) : 0;
     for (let i = 0; i < scored.length; i++) {
       if ((perArtist.get(scored[i].x.artistKey) ?? 0) >= 2) continue;
       const maxSim = chosen.length === 0 ? 0 : Math.max(...chosen.map(c => gps[0].itemKernel(c.x, scored[i].x))) / norm;
-      const v = scored[i].score - Lambda * maxSim;
-      if (v > bestV) { bestV = v; best = i; }
+      let base = scored[i].score, veto = false;
+      if (lam > 0) { const j = groupJoint(scored[i].p, { lambda: lam, champion }); base = j.mu - Caution * j.sd; veto = !!j.vetoed; }
+      const v = base - Lambda * maxSim;
+      if (best < 0 || (bestVeto && !veto) || (veto === bestVeto && v > bestV)) { bestV = v; best = i; bestVeto = veto; }
     }
     if (best < 0) break;
     const c = scored.splice(best, 1)[0];
     chosen.push(c);
+    c.p.forEach((x, i) => { served[i] += TasteGP.pLike(x); });
     perArtist.set(c.x.artistKey, (perArtist.get(c.x.artistKey) ?? 0) + 1);
   }
   return chosen.map(c => ({ t: c.t, score: c.score }));
@@ -146,7 +155,7 @@ export class PlaylistBuilder {
     });
     for (const t of candidates) if (!st.tracks.has(t.key)) st.tracks.set(t.key, t);
 
-    const ranked = rank(candidates.map(t => ({ t, x: itemOf(t) })), taste, slots);
+    const ranked = rank(candidates.map(t => ({ t, x: itemOf(t) })), taste, slots, taste.length >= 2 && s.groupMix > 0 ? { lambda: s.groupMix } : null);
     const items = liked.slice(0, s.playlistLength);
     for (const { t, score } of ranked) {
       let why = expansion.get(t.key).why;

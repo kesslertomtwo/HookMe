@@ -1,6 +1,6 @@
 // Sessions: port of Sessions.cs for solo and same-device duo. Two-phone converge moves to the relay (stage 3).
 import { VERSION, sessionSize, similarity, beliefScore, converge, withOverlap, pairKey, isPositive, language, dislikedGenres, features, artistKey, HookTuning, Mood, GLOBAL, songId, steerOf, SteerShare } from './model.js';
-import { pick, overlap, GenreWindow } from './taste.js';
+import { pick, overlap, GenreWindow, championOf } from './taste.js';
 import { TasteService } from './discovery.js';
 import { PlaylistBuilder } from './playlist.js';
 import { AUDIO_VERSION } from './store.js';
@@ -159,7 +159,10 @@ export class SessionService {
     const history = Math.min(...gps.map(g => g.count)) - byTrack.size;
     const recentGenres = s.served.slice(-GenreWindow).map(k => this.store.tracks.get(k)?.genres).filter(Boolean);
     const ctx = { progress: s.served.length / Math.max(1, s.planned), adventure: settings.adventure, playlistLength: settings.playlistLength,
-      recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng, disliked: dislikedGenres(models) };
+      recentPositives, historyCount: Math.max(0, history), recentGenres, range: settings.range, rng: this.rng, disliked: dislikedGenres(models),
+      // Groups (web 3.1): the slot leans towards whoever the session has served least, with a "nobody hates it" veto.
+      group: s.profileIds.length >= 2 && settings.groupMix > 0
+        ? { lambda: settings.groupMix, champion: championOf(s.profileIds.map(p => votes.filter(v => v.profileId === p && isPositive(v.vote)).length), s.served.length) } : null };
     const want = count - picks.length, r = pick(rest, want, gps, this.taste.itemOf, ctx);
     s.lastPhase = r.phase;
     let got = r.picks, tr = r.trace;

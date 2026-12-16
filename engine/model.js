@@ -3,7 +3,7 @@
 import { detect, allowed, UNKNOWN } from './lang.js';
 
 export const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-export const VERSION = '3.0-web';
+export const VERSION = '3.1-web';
 
 /** Lowercase letters/digits only, featured-artist and bracket noise removed (ItunesPreviews.Norm). */
 export function norm(s) {
@@ -69,6 +69,7 @@ export function defaultSettings() {
     sampleSeconds: 4, budgetMinutes: 2.5, playlistLength: 30, adventure: 0.35, popularity: 0.5, range: 0.5,
     blind: false, cleanOnly: true, compareHookFinders: true, algorithm: 'taste', lovedGenres: [], hatedGenres: [],
     country: 'US', languages: [], allowUnknownLanguage: true, cacheCapMb: 250, kid: false, seedArtists: [], decades: [], presets: [], wifiOnly: false,
+    groupMix: 0.5,   // web 3.1: 0 = crowd-pleaser (soft-min), 1 = everyone gets their song (tests/sim_group.mjs)
   };
 }
 
@@ -93,6 +94,7 @@ export function cleanSettings(s, knownLangs) {
   // Decade steering (web 2.9): decades the listener wants more of, e.g. [1970, 1980].
   s.decades = [...new Set((Array.isArray(s.decades) ? s.decades : []).map(Number).filter(d => d >= 1950 && d <= 2020 && d % 10 === 0))].sort();
   s.wifiOnly = !!s.wifiOnly;
+  s.groupMix = clamp(Number.isFinite(+s.groupMix) ? +s.groupMix : d.groupMix, 0, 1);
   // Presets (web 2.9): named bundles of mood + run settings, e.g. "Car with kids". Up to 8.
   s.presets = (Array.isArray(s.presets) ? s.presets : []).filter(p => p && typeof p.name === 'string' && p.name.trim()).slice(0, 8).map(p => {
     const c = cleanSettings({ ...(p.s ?? {}), presets: [], kid: false }, knownLangs);   // kid rules apply to the profile, not the preset
